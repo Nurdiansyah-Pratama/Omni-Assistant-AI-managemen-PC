@@ -47,15 +47,15 @@ export function ScreenAnalysisControls({
           </button>
         ))}
         <span className="ml-auto text-[10px] capitalize text-slate-400">
-          Aktif: {provider}
+          Aktif: {provider === "anthropic" ? "Claude" : provider}
         </span>
       </div>
       <p className="mt-1 text-[9px] text-slate-400">
-        Screenshot hanya dikirim saat analisis diminta.
+        Screenshot hanya dikirim saat diminta (Shortcut: Ctrl+Shift+S).
       </p>
       {provider === "huggingface" && (
         <p className="mt-1 text-[9px] text-amber-600">
-          Provider ini tidak mendukung vision. Gunakan OpenAI atau Gemini.
+          HuggingFace hanya mendukung text chat. Gunakan OpenAI, Gemini, Claude, atau Ollama vision.
         </p>
       )}
       <div className="mt-2 flex gap-2">
@@ -69,11 +69,9 @@ export function ScreenAnalysisControls({
           type="button"
           disabled={isAnalyzing}
           onClick={() =>
-            isConfigured
-              ? onAnalyze(mode, focus)
-              : onOpenSettings()
+            isConfigured ? onAnalyze(mode, focus) : onOpenSettings()
           }
-          className="rounded-lg bg-indigo-600 px-3 text-[11px] font-semibold text-white disabled:opacity-60"
+          className="rounded-lg bg-indigo-600 px-3 text-[11px] font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60"
         >
           {isAnalyzing
             ? "Membaca..."

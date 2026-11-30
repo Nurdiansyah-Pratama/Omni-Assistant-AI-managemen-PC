@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AssistantCharacter } from "./components/assistant/AssistantCharacter";
 import { ChatPanel } from "./components/chat/ChatPanel";
 import { useChat } from "./hooks/useChat";
 import { useAssistantTheme } from "./hooks/useAssistantTheme";
+import { useAssistantCharacter } from "./hooks/useAssistantCharacter";
 import { useAssistantTips } from "./hooks/useAssistantTips";
 import { useVisionSettings } from "./hooks/useVisionSettings";
 import type { VisionMode } from "./types/vision";
@@ -13,11 +14,61 @@ export function App() {
   const [isChatOpen, setIsChatOpen] = useState(false);
   const chat = useChat();
   const assistantTheme = useAssistantTheme();
+  const assistantCharacter = useAssistantCharacter();
   const assistantTips = useAssistantTips();
   const visionSettings = useVisionSettings();
   const systemControl = useSystemControl(isChatOpen);
   const dashboard = useDashboard(isChatOpen);
   const lastSystemNotificationId = useRef<string | null>(null);
+  const isChatOpenRef = useRef(isChatOpen);
+  isChatOpenRef.current = isChatOpen;
+
+  const setChatOpen = useCallback((open: boolean) => {
+    setIsChatOpen(open);
+    window.assistant?.setExpanded(open);
+  }, []);
+
+  const analyzeScreenFromChat = useCallback(
+    async (mode: VisionMode = "general", prompt?: string) => {
+      try {
+        const result = await assistantTips.analyzeScreen(mode, prompt);
+        if (result) chat.addAssistantMessage(result.analysis);
+      } catch {
+        chat.addAssistantMessage(
+          "Analisis layar gagal. Periksa API key, model, koneksi internet, dan izin screen capture pada pengaturan AI.",
+        );
+      }
+    },
+    [assistantTips, chat],
+  );
+
+  // Listen to Global Hotkeys & Tray Quick Actions
+  useEffect(() => {
+    if (!window.assistant?.onQuickAction) return;
+    return window.assistant.onQuickAction((action) => {
+      if (action.type === "toggle-chat") {
+        setChatOpen(!isChatOpenRef.current);
+      } else if (action.type === "open-chat") {
+        setChatOpen(true);
+      } else if (action.type === "analyze-screen") {
+        setChatOpen(true);
+        void analyzeScreenFromChat("general");
+      } else if (action.type === "clipboard-ask") {
+        setChatOpen(true);
+        const clip = action.payload?.trim();
+        if (clip) {
+          void chat.sendMessage(
+            `Tolong jelaskan, ringkas, atau bantu saya dengan isi clipboard ini:\n\n${clip}`,
+            "general",
+          );
+        } else {
+          chat.addAssistantMessage(
+            "Clipboard saat ini kosong. Salin teks terlebih dahulu lalu tekan `Ctrl+Shift+V`.",
+          );
+        }
+      }
+    });
+  }, [analyzeScreenFromChat, chat, setChatOpen]);
 
   useEffect(() => {
     const advisory =
@@ -38,37 +89,27 @@ export function App() {
     systemControl.status?.samsungMagician.performanceAdvisory,
   ]);
 
-  const analyzeScreenFromChat = async (
-    mode: VisionMode,
-    prompt?: string,
-  ) => {
-    try {
-      const result = await assistantTips.analyzeScreen(mode, prompt);
-      if (result) chat.addAssistantMessage(result.analysis);
-    } catch {
-      chat.addAssistantMessage(
-        "Analisis layar gagal. Periksa API key, model, koneksi internet, dan izin screen capture pada pengaturan AI.",
-      );
-    }
-  };
-
-  const setChatOpen = (open: boolean) => {
-    setIsChatOpen(open);
-    window.assistant?.setExpanded(open);
-  };
-
   return (
     <main className="flex h-screen w-screen items-end justify-end overflow-hidden p-2">
       {isChatOpen ? (
         <ChatPanel
           messages={chat.messages}
           isReplying={chat.isReplying}
+          autoSpeak={chat.autoSpeak}
+          speakingMessageId={chat.speakingMessageId}
+          onToggleAutoSpeak={() => chat.setAutoSpeak((v) => !v)}
+          onSpeakMessage={chat.speakMessage}
+          onStopGenerating={chat.stopGenerating}
+          onClearChat={chat.clearMessages}
           onSend={chat.sendMessage}
           onClose={() => setChatOpen(false)}
           onQuit={() => window.assistant?.close()}
           theme={assistantTheme.theme}
           selectedThemeId={assistantTheme.themeId}
           onSelectTheme={assistantTheme.selectTheme}
+          selectedCharacterId={assistantCharacter.characterId}
+          characterName={assistantCharacter.character.name}
+          onSelectCharacter={assistantCharacter.selectCharacter}
           visionSettings={visionSettings.settings}
           isVisionConfigured={visionSettings.isConfigured}
           isAnalyzingScreen={assistantTips.isAnalyzing}
@@ -86,9 +127,7 @@ export function App() {
           onFreeUpMemory={systemControl.freeUpMemory}
           onOpenMyAsus={systemControl.openMyAsus}
           onSetSamsungMode={systemControl.setSamsungMode}
-          onOpenSamsungMagician={
-            systemControl.openSamsungMagician
-          }
+          onOpenSamsungMagician={systemControl.openSamsungMagician}
           dashboardSnapshot={dashboard.snapshot}
           dashboardError={dashboard.error}
           isDashboardBusy={dashboard.isBusy}
@@ -102,6 +141,8 @@ export function App() {
         <AssistantCharacter
           onClick={() => setChatOpen(true)}
           theme={assistantTheme.theme}
+          characterId={assistantCharacter.characterId}
+          characterName={assistantCharacter.character.name}
           message={assistantTips.message}
           isAnalyzing={assistantTips.isAnalyzing}
           onAnalyzeScreen={assistantTips.analyzeScreen}

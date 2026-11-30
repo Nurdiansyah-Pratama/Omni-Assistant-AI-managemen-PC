@@ -7,6 +7,8 @@ type AiLogEvent =
   | "api_removed"
   | "chat_request"
   | "vision_request"
+  | "voice_transcribe"
+  | "tool_executed"
   | "fallback_used"
   | "api_error";
 
@@ -18,6 +20,7 @@ export function logAiEvent(
   delete safeMetadata.apiKey;
   delete safeMetadata.openaiApiKey;
   delete safeMetadata.geminiApiKey;
+  delete safeMetadata.anthropicApiKey;
   delete safeMetadata.huggingFaceApiKey;
 
   console.info("[omni-ai]", {
@@ -30,6 +33,8 @@ export function logAiEvent(
 export function providerLabel(provider: AiProvider | "auto") {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
+  if (provider === "anthropic") return "Claude";
   if (provider === "huggingface") return "HuggingFace";
+  if (provider === "ollama") return "Ollama Lokal";
   return "Auto";
 }

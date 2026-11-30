@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ChatMessage } from "../../types/chat";
 import type { AssistantTheme } from "../../types/assistantTheme";
+import type { AssistantCharacterId } from "../../config/assistantCharacters";
 import type {
   AiProvider,
   ProviderTestResult,
@@ -8,6 +9,7 @@ import type {
   VisionSettings,
   VisionSettingsInput,
 } from "../../types/vision";
+import { CharacterPickerPanel } from "../assistant/CharacterPickerPanel";
 import { ScreenAnalysisControls } from "../vision/ScreenAnalysisControls";
 import { VisionSettingsPanel } from "../vision/VisionSettingsPanel";
 import { SystemControlPanel } from "../system/SystemControlPanel";
@@ -27,12 +29,21 @@ import type { SafetySettings, DashboardSnapshot } from "../../types/dashboard";
 interface ChatPanelProps {
   messages: ChatMessage[];
   isReplying: boolean;
+  autoSpeak: boolean;
+  speakingMessageId: string | null;
+  onToggleAutoSpeak: () => void;
+  onSpeakMessage: (messageId: string, content: string) => void;
+  onStopGenerating: () => void;
+  onClearChat: () => void;
   onSend: (content: string, mode: VisionMode, focus?: string) => void;
   onClose: () => void;
   onQuit: () => void;
   theme: AssistantTheme;
   selectedThemeId: string;
   onSelectTheme: (themeId: string) => void;
+  selectedCharacterId: AssistantCharacterId;
+  characterName: string;
+  onSelectCharacter: (characterId: AssistantCharacterId) => void;
   visionSettings: VisionSettings;
   isVisionConfigured: boolean;
   isAnalyzingScreen: boolean;
@@ -68,12 +79,21 @@ interface ChatPanelProps {
 export function ChatPanel({
   messages,
   isReplying,
+  autoSpeak,
+  speakingMessageId,
+  onToggleAutoSpeak,
+  onSpeakMessage,
+  onStopGenerating,
+  onClearChat,
   onSend,
   onClose,
   onQuit,
   theme,
   selectedThemeId,
   onSelectTheme,
+  selectedCharacterId,
+  characterName,
+  onSelectCharacter,
   visionSettings,
   isVisionConfigured,
   isAnalyzingScreen,
@@ -101,6 +121,7 @@ export function ChatPanel({
   onImportMemory,
   onForgetMemory,
 }: ChatPanelProps) {
+  const [showCharacterPicker, setShowCharacterPicker] = useState(false);
   const [showVisionSettings, setShowVisionSettings] = useState(false);
   const [showSystemControl, setShowSystemControl] = useState(false);
   const [showDashboard, setShowDashboard] = useState(false);
@@ -113,23 +134,51 @@ export function ChatPanel({
         onClose={onClose}
         onQuit={onQuit}
         theme={theme}
+        characterId={selectedCharacterId}
+        characterName={characterName}
         selectedThemeId={selectedThemeId}
         onSelectTheme={onSelectTheme}
-        onToggleSettings={() => setShowVisionSettings((current) => !current)}
+        onToggleCharacterPicker={() => {
+          setShowCharacterPicker((current) => !current);
+          setShowVisionSettings(false);
+          setShowSystemControl(false);
+          setShowDashboard(false);
+        }}
+        onToggleSettings={() => {
+          setShowVisionSettings((current) => !current);
+          setShowCharacterPicker(false);
+          setShowSystemControl(false);
+          setShowDashboard(false);
+        }}
         onToggleSystem={() => {
           setShowSystemControl((current) => !current);
+          setShowCharacterPicker(false);
           setShowVisionSettings(false);
           setShowDashboard(false);
         }}
         onToggleDashboard={() => {
           setShowDashboard((current) => !current);
+          setShowCharacterPicker(false);
           setShowSystemControl(false);
           setShowVisionSettings(false);
         }}
         visionProvider={visionSettings.provider}
         isVisionConfigured={isVisionConfigured}
         visionStatusText={getVisionStatusText(visionSettings)}
+        autoSpeak={autoSpeak}
+        onToggleAutoSpeak={onToggleAutoSpeak}
+        onClearChat={onClearChat}
       />
+      {showCharacterPicker && (
+        <CharacterPickerPanel
+          selectedCharacterId={selectedCharacterId}
+          onSelectCharacter={onSelectCharacter}
+          theme={theme}
+          selectedThemeId={selectedThemeId}
+          onSelectTheme={onSelectTheme}
+          onClose={() => setShowCharacterPicker(false)}
+        />
+      )}
       {showVisionSettings && (
         <VisionSettingsPanel
           settings={visionSettings}
@@ -168,13 +217,24 @@ export function ChatPanel({
           onClose={() => setShowDashboard(false)}
         />
       )}
-      <MessageList messages={messages} isReplying={isReplying} />
+      <MessageList
+        messages={messages}
+        isReplying={isReplying}
+        speakingMessageId={speakingMessageId}
+        onSpeakMessage={onSpeakMessage}
+        onQuickPrompt={(prompt) => onSend(prompt, chatMode, analysisFocus)}
+      />
       <ScreenAnalysisControls
         provider={visionSettings.provider}
         isConfigured={isVisionConfigured}
         isAnalyzing={isAnalyzingScreen}
         onAnalyze={onAnalyzeScreen}
-        onOpenSettings={() => setShowVisionSettings(true)}
+        onOpenSettings={() => {
+          setShowVisionSettings(true);
+          setShowCharacterPicker(false);
+          setShowSystemControl(false);
+          setShowDashboard(false);
+        }}
         mode={chatMode}
         focus={analysisFocus}
         onModeChange={setChatMode}
@@ -183,15 +243,23 @@ export function ChatPanel({
       <ChatInput
         disabled={isReplying}
         onSend={(content) => onSend(content, chatMode, analysisFocus)}
+        onStop={onStopGenerating}
       />
     </div>
   );
 }
 
 function getVisionStatusText(settings: VisionSettings) {
+  const allProviders: AiProvider[] = [
+    "openai",
+    "gemini",
+    "anthropic",
+    "ollama",
+    "huggingface",
+  ];
   const provider =
     settings.provider === "auto"
-      ? (["openai", "gemini", "huggingface"] as const).find(
+      ? allProviders.find(
           (item) => settings.providerStatus[item]?.status === "connected",
         ) ?? "auto"
       : settings.provider;
@@ -199,9 +267,11 @@ function getVisionStatusText(settings: VisionSettings) {
   if (provider === "auto") {
     return settings.hasOpenaiApiKey ||
       settings.hasGeminiApiKey ||
-      settings.hasHuggingFaceApiKey
+      settings.hasAnthropicApiKey ||
+      settings.hasHuggingFaceApiKey ||
+      settings.ollamaEnabled
       ? "Auto - Provider siap"
-      : "AI Offline - Provider belum dikonfigurasi";
+      : "AI Offline - Ketik /help atau atur AI";
   }
 
   const status = settings.providerStatus[provider];
@@ -218,15 +288,21 @@ function getVisionStatusText(settings: VisionSettings) {
       ? settings.hasOpenaiApiKey
       : provider === "gemini"
         ? settings.hasGeminiApiKey
-        : settings.hasHuggingFaceApiKey;
+        : provider === "anthropic"
+          ? settings.hasAnthropicApiKey
+          : provider === "ollama"
+            ? true
+            : settings.hasHuggingFaceApiKey;
 
   return hasKey
     ? `${formatProvider(provider)} siap - Test API disarankan`
     : "AI Offline - Provider belum dikonfigurasi";
 }
 
-function formatProvider(provider: "openai" | "gemini" | "huggingface") {
+function formatProvider(provider: AiProvider) {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
+  if (provider === "anthropic") return "Claude";
+  if (provider === "ollama") return "Ollama Lokal";
   return "HuggingFace";
 }

@@ -1,4 +1,9 @@
-export type AiProvider = "openai" | "gemini" | "huggingface";
+export type AiProvider =
+  | "openai"
+  | "gemini"
+  | "anthropic"
+  | "huggingface"
+  | "ollama";
 export type VisionProvider = AiProvider | "auto";
 export type VisionMode = "general" | "coding" | "design";
 
@@ -36,12 +41,20 @@ export interface VisionSettings {
   provider: VisionProvider;
   openaiModel: string;
   geminiModel: string;
+  anthropicModel: string;
   huggingFaceModel: string;
+  ollamaModel: string;
+  ollamaBaseUrl: string;
+  ollamaEnabled: boolean;
+  contextAwareChat: boolean;
+  agenticToolsEnabled: boolean;
   hasOpenaiApiKey: boolean;
   hasGeminiApiKey: boolean;
+  hasAnthropicApiKey: boolean;
   hasHuggingFaceApiKey: boolean;
   maskedOpenaiApiKey: string;
   maskedGeminiApiKey: string;
+  maskedAnthropicApiKey: string;
   maskedHuggingFaceApiKey: string;
   providerStatus: Record<AiProvider, ProviderConnectionStatus>;
 }
@@ -50,12 +63,20 @@ export interface VisionSettingsInput {
   provider: VisionProvider;
   openaiModel: string;
   geminiModel: string;
+  anthropicModel?: string;
   huggingFaceModel?: string;
+  ollamaModel?: string;
+  ollamaBaseUrl?: string;
+  ollamaEnabled?: boolean;
+  contextAwareChat?: boolean;
+  agenticToolsEnabled?: boolean;
   openaiApiKey?: string;
   geminiApiKey?: string;
+  anthropicApiKey?: string;
   huggingFaceApiKey?: string;
   clearOpenaiApiKey?: boolean;
   clearGeminiApiKey?: boolean;
+  clearAnthropicApiKey?: boolean;
   clearHuggingFaceApiKey?: boolean;
 }
 

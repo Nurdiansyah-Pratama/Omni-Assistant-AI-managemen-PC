@@ -99,9 +99,9 @@ public static class OmniWin32 {
     $hwnd = [OmniWin32]::GetForegroundWindow()
     $builder = New-Object System.Text.StringBuilder 1024
     [void][OmniWin32]::GetWindowText($hwnd, $builder, $builder.Capacity)
-    [uint32]$pid = 0
-    [void][OmniWin32]::GetWindowThreadProcessId($hwnd, [ref]$pid)
-    $process = Get-Process -Id $pid -ErrorAction SilentlyContinue
+    [uint32]$activePid = 0
+    [void][OmniWin32]::GetWindowThreadProcessId($hwnd, [ref]$activePid)
+    $process = Get-Process -Id $activePid -ErrorAction SilentlyContinue
     $rect = New-Object OmniWin32+RECT
     $fullscreen = $false
     if ([OmniWin32]::GetWindowRect($hwnd, [ref]$rect)) {

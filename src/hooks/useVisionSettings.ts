@@ -6,31 +6,39 @@ import type {
   VisionSettingsInput,
 } from "../types/vision";
 
+const offline = {
+  status: "offline" as const,
+  message: "AI Offline - Provider belum dikonfigurasi",
+  latencyMs: null,
+};
+
 const fallbackSettings: VisionSettings = {
-  provider: "openai",
-  openaiModel: "gpt-5.5",
-  geminiModel: "gemini-3.5-flash",
+  provider: "auto",
+  openaiModel: "gpt-6.1-terra",
+  geminiModel: "gemini-3.8-flash",
+  anthropicModel: "claude-sonnet-5-5",
   huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
+  ollamaModel: "qwen3:8b",
+  ollamaBaseUrl: "http://127.0.0.1:11434",
+  ollamaEnabled: false,
+  contextAwareChat: true,
+  agenticToolsEnabled: true,
   hasOpenaiApiKey: false,
   hasGeminiApiKey: false,
+  hasAnthropicApiKey: false,
   hasHuggingFaceApiKey: false,
   maskedOpenaiApiKey: "",
   maskedGeminiApiKey: "",
+  maskedAnthropicApiKey: "",
   maskedHuggingFaceApiKey: "",
   providerStatus: {
-    openai: {
+    openai: offline,
+    gemini: offline,
+    anthropic: offline,
+    huggingface: offline,
+    ollama: {
       status: "offline",
-      message: "AI Offline - Provider belum dikonfigurasi",
-      latencyMs: null,
-    },
-    gemini: {
-      status: "offline",
-      message: "AI Offline - Provider belum dikonfigurasi",
-      latencyMs: null,
-    },
-    huggingface: {
-      status: "offline",
-      message: "AI Offline - Provider belum dikonfigurasi",
+      message: "Ollama Lokal nonaktif / belum dites",
       latencyMs: null,
     },
   },
@@ -75,12 +83,18 @@ export function useVisionSettings() {
     settings.provider === "auto"
       ? settings.hasOpenaiApiKey ||
         settings.hasGeminiApiKey ||
-        settings.hasHuggingFaceApiKey
+        settings.hasAnthropicApiKey ||
+        settings.hasHuggingFaceApiKey ||
+        settings.ollamaEnabled
       : settings.provider === "openai"
         ? settings.hasOpenaiApiKey
         : settings.provider === "gemini"
           ? settings.hasGeminiApiKey
-          : settings.hasHuggingFaceApiKey;
+          : settings.provider === "anthropic"
+            ? settings.hasAnthropicApiKey
+            : settings.provider === "ollama"
+              ? true
+              : settings.hasHuggingFaceApiKey;
 
   return { settings, isConfigured, isLoading, save, removeKey, testProvider };
 }

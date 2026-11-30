@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { VisionMode } from "../types/vision";
 
 const passiveTips = [
+  "Tekan Ctrl+Shift+Space kapan saja untuk membuka Omni.",
+  "Klik saya untuk chat, atau ketik /status untuk cek PC.",
+  "Tekan Ctrl+Shift+S untuk analisis layar atau Ctrl+Shift+V untuk clipboard.",
   "Seret pegangan di atas untuk memindahkan saya.",
-  "Klik saya kapan saja untuk membuka chat.",
-  "Saya dapat mengambil snapshot layar hanya saat kamu memintanya.",
 ];
 
 export function useAssistantTips() {

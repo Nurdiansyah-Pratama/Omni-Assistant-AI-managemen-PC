@@ -5,37 +5,67 @@ import { MessageBubble } from "./MessageBubble";
 interface MessageListProps {
   messages: ChatMessage[];
   isReplying: boolean;
+  speakingMessageId: string | null;
+  onSpeakMessage: (messageId: string, content: string) => void;
+  onQuickPrompt: (prompt: string) => void;
 }
 
-export function MessageList({ messages, isReplying }: MessageListProps) {
+const quickStarters = [
+  { label: "Cek Status PC", prompt: "/status" },
+  { label: "Ringankan RAM", prompt: "/ram" },
+  { label: "Baca Clipboard", prompt: "/clipboard" },
+  { label: "Daftar Perintah", prompt: "/help" },
+];
+
+export function MessageList({
+  messages,
+  isReplying,
+  speakingMessageId,
+  onSpeakMessage,
+  onQuickPrompt,
+}: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isReplying]);
 
+  const showStarters = messages.length <= 1 && !isReplying;
+
   return (
     <section
-      className="flex-1 space-y-3 overflow-y-auto px-4 py-4"
+      className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3"
       aria-live="polite"
     >
       {messages.map((message) => (
-        <MessageBubble key={message.id} message={message} />
+        <MessageBubble
+          key={message.id}
+          message={message}
+          isSpeaking={speakingMessageId === message.id}
+          onSpeak={onSpeakMessage}
+        />
       ))}
 
-      {isReplying && (
-        <div className="flex justify-start">
-          <div className="flex gap-1 rounded-2xl rounded-bl-md bg-slate-100 px-4 py-3">
-            {[0, 1, 2].map((dot) => (
-              <span
-                key={dot}
-                className="h-2 w-2 animate-bounce rounded-full bg-slate-400"
-                style={{ animationDelay: `${dot * 120}ms` }}
-              />
+      {showStarters && (
+        <div className="pt-1">
+          <p className="mb-1.5 text-[10px] font-medium text-slate-400">
+            Aksi Cepat (bisa langsung jalan offline):
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {quickStarters.map((item) => (
+              <button
+                key={item.prompt}
+                type="button"
+                onClick={() => onQuickPrompt(item.prompt)}
+                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-600 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+              >
+                {item.label}
+              </button>
             ))}
           </div>
         </div>
       )}
+
       <div ref={endRef} />
     </section>
   );

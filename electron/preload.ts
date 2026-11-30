@@ -19,6 +19,60 @@ contextBridge.exposeInMainWorld("assistant", {
     ipcRenderer.invoke("assistant:test-provider", provider),
   chat: (messages: unknown) =>
     ipcRenderer.invoke("assistant:chat", messages),
+  chatStream: (input: unknown) =>
+    ipcRenderer.invoke("assistant:chat-stream", input),
+  abortChat: () => {
+    ipcRenderer.send("assistant:chat-abort");
+  },
+  onChatStreamEvent: (
+    callback: (event: {
+      requestId: string;
+      type: "delta" | "tool" | "status";
+      delta?: string;
+      status?: string;
+      action?: { tool: string; summary: string; ok: boolean };
+    }) => void,
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      payload: {
+        requestId: string;
+        type: "delta" | "tool" | "status";
+        delta?: string;
+        status?: string;
+        action?: { tool: string; summary: string; ok: boolean };
+      },
+    ) => callback(payload);
+    ipcRenderer.on("assistant:chat-stream-event", listener);
+    return () => {
+      ipcRenderer.removeListener("assistant:chat-stream-event", listener);
+    };
+  },
+  onQuickAction: (
+    callback: (action: {
+      type: "toggle-chat" | "open-chat" | "analyze-screen" | "clipboard-ask";
+      payload?: string;
+    }) => void,
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      action: {
+        type: "toggle-chat" | "open-chat" | "analyze-screen" | "clipboard-ask";
+        payload?: string;
+      },
+    ) => callback(action);
+    ipcRenderer.on("assistant:quick-action", listener);
+    return () => {
+      ipcRenderer.removeListener("assistant:quick-action", listener);
+    };
+  },
+  transcribeAudio: (input: { audioBase64: string; mimeType?: string }) =>
+    ipcRenderer.invoke("assistant:transcribe-audio", input),
+  readClipboard: () => ipcRenderer.invoke("assistant:read-clipboard"),
+  getMemoryNotes: () => ipcRenderer.invoke("memory:get-notes"),
+  addMemoryNote: (note: string) => ipcRenderer.invoke("memory:add-note", note),
+  removeMemoryNote: (id: string) =>
+    ipcRenderer.invoke("memory:remove-note", id),
   getSystemStatus: () => ipcRenderer.invoke("system:get-status"),
   getAutomationSettings: () => ipcRenderer.invoke("system:get-settings"),
   freeUpMemory: () => ipcRenderer.invoke("system:free-memory"),

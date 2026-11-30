@@ -918,6 +918,45 @@ button {
   }
 }
 
+/* Special Character Details: Neko Tail & Sprite Halo */
+.omni-robot-animated .omni-neko-tail {
+  transform-box: fill-box;
+  transform-origin: 10% 85%;
+  animation: omni-neko-tail-sway 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  will-change: transform;
+}
+
+.omni-character-button:hover .omni-neko-tail {
+  animation-duration: 0.9s;
+}
+
+.omni-robot-animated .omni-sprite-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: omni-sprite-halo-bob 2.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+@keyframes omni-neko-tail-sway {
+  0%,
+  100% {
+    transform: rotate(-6deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+}
+
+@keyframes omni-sprite-halo-bob {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-4px) scale(1.04);
+  }
+}
+
 /* Accessibility: Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   .omni-float,

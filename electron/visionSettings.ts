@@ -4,21 +4,35 @@ import path from "node:path";
 import { logAiEvent } from "./ai/ai_logger";
 import { testProvider } from "./ai/ai_router";
 import type { AiProvider, ProviderTestResult } from "./ai/base_provider";
+import { DEFAULT_OLLAMA_BASE_URL } from "./ai/ollama_provider";
 import {
   decryptSecret,
   encryptSecret,
   maskSecret,
 } from "./security/secure_store";
 
-export type VisionProvider = "openai" | "gemini" | "huggingface" | "auto";
+export type VisionProvider =
+  | "openai"
+  | "gemini"
+  | "anthropic"
+  | "huggingface"
+  | "ollama"
+  | "auto";
 
 export interface VisionSettings {
   provider: VisionProvider;
   openaiModel: string;
   geminiModel: string;
+  anthropicModel: string;
   huggingFaceModel: string;
+  ollamaModel: string;
+  ollamaBaseUrl: string;
+  ollamaEnabled: boolean;
+  contextAwareChat: boolean;
+  agenticToolsEnabled: boolean;
   openaiApiKey?: string;
   geminiApiKey?: string;
+  anthropicApiKey?: string;
   huggingFaceApiKey?: string;
 }
 
@@ -26,9 +40,16 @@ interface StoredVisionSettings {
   provider: VisionProvider;
   openaiModel: string;
   geminiModel: string;
+  anthropicModel: string;
   huggingFaceModel: string;
+  ollamaModel: string;
+  ollamaBaseUrl: string;
+  ollamaEnabled: boolean;
+  contextAwareChat: boolean;
+  agenticToolsEnabled: boolean;
   encryptedOpenaiApiKey?: string;
   encryptedGeminiApiKey?: string;
+  encryptedAnthropicApiKey?: string;
   encryptedHuggingFaceApiKey?: string;
   providerStatus?: Record<AiProvider, ProviderConnectionStatus>;
 }
@@ -37,27 +58,23 @@ export interface PublicVisionSettings {
   provider: VisionProvider;
   openaiModel: string;
   geminiModel: string;
+  anthropicModel: string;
   huggingFaceModel: string;
+  ollamaModel: string;
+  ollamaBaseUrl: string;
+  ollamaEnabled: boolean;
+  contextAwareChat: boolean;
+  agenticToolsEnabled: boolean;
   hasOpenaiApiKey: boolean;
   hasGeminiApiKey: boolean;
+  hasAnthropicApiKey: boolean;
   hasHuggingFaceApiKey: boolean;
   maskedOpenaiApiKey: string;
   maskedGeminiApiKey: string;
+  maskedAnthropicApiKey: string;
   maskedHuggingFaceApiKey: string;
   providerStatus: Record<AiProvider, ProviderConnectionStatus>;
 }
-
-const defaults: StoredVisionSettings = {
-  provider: "openai",
-  openaiModel: "gpt-5.5",
-  geminiModel: "gemini-3.5-flash",
-  huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
-  providerStatus: {
-    openai: { status: "offline", message: "AI Offline - Provider belum dikonfigurasi", latencyMs: null },
-    gemini: { status: "offline", message: "AI Offline - Provider belum dikonfigurasi", latencyMs: null },
-    huggingface: { status: "offline", message: "AI Offline - Provider belum dikonfigurasi", latencyMs: null },
-  },
-};
 
 export interface ProviderConnectionStatus {
   status:
@@ -73,8 +90,61 @@ export interface ProviderConnectionStatus {
   testedAt?: string;
 }
 
+const offlineStatus: ProviderConnectionStatus = {
+  status: "offline",
+  message: "AI Offline - Provider belum dikonfigurasi",
+  latencyMs: null,
+};
+
+const defaults: StoredVisionSettings = {
+  provider: "auto",
+  openaiModel: "gpt-6.1-terra",
+  geminiModel: "gemini-3.8-flash",
+  anthropicModel: "claude-sonnet-5-5",
+  huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
+  ollamaModel: "qwen3:8b",
+  ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
+  ollamaEnabled: false,
+  contextAwareChat: true,
+  agenticToolsEnabled: true,
+  providerStatus: {
+    openai: { ...offlineStatus },
+    gemini: { ...offlineStatus },
+    anthropic: { ...offlineStatus },
+    huggingface: { ...offlineStatus },
+    ollama: {
+      status: "offline",
+      message: "Ollama Lokal nonaktif / belum dites",
+      latencyMs: null,
+    },
+  },
+};
+
 function getSettingsFile() {
   return path.join(app.getPath("userData"), "vision-settings.json");
+}
+
+function isVisionProvider(value: unknown): value is VisionProvider {
+  return (
+    value === "openai" ||
+    value === "gemini" ||
+    value === "anthropic" ||
+    value === "huggingface" ||
+    value === "ollama" ||
+    value === "auto"
+  );
+}
+
+function normalizeProviderStatus(
+  input?: Partial<Record<AiProvider, ProviderConnectionStatus>>,
+): Record<AiProvider, ProviderConnectionStatus> {
+  return {
+    openai: input?.openai ?? defaults.providerStatus!.openai,
+    gemini: input?.gemini ?? defaults.providerStatus!.gemini,
+    anthropic: input?.anthropic ?? defaults.providerStatus!.anthropic,
+    huggingface: input?.huggingface ?? defaults.providerStatus!.huggingface,
+    ollama: input?.ollama ?? defaults.providerStatus!.ollama,
+  };
 }
 
 function readStoredSettings(): StoredVisionSettings {
@@ -86,33 +156,30 @@ function readStoredSettings(): StoredVisionSettings {
     return {
       ...defaults,
       ...parsed,
-      provider: isVisionProvider(parsed.provider) ? parsed.provider : "openai",
-      huggingFaceModel:
-        parsed.huggingFaceModel || defaults.huggingFaceModel,
+      provider: isVisionProvider(parsed.provider) ? parsed.provider : defaults.provider,
+      openaiModel: parsed.openaiModel || defaults.openaiModel,
+      geminiModel: parsed.geminiModel || defaults.geminiModel,
+      anthropicModel: parsed.anthropicModel || defaults.anthropicModel,
+      huggingFaceModel: parsed.huggingFaceModel || defaults.huggingFaceModel,
+      ollamaModel: parsed.ollamaModel || defaults.ollamaModel,
+      ollamaBaseUrl: parsed.ollamaBaseUrl || defaults.ollamaBaseUrl,
+      ollamaEnabled:
+        typeof parsed.ollamaEnabled === "boolean"
+          ? parsed.ollamaEnabled
+          : defaults.ollamaEnabled,
+      contextAwareChat:
+        typeof parsed.contextAwareChat === "boolean"
+          ? parsed.contextAwareChat
+          : defaults.contextAwareChat,
+      agenticToolsEnabled:
+        typeof parsed.agenticToolsEnabled === "boolean"
+          ? parsed.agenticToolsEnabled
+          : defaults.agenticToolsEnabled,
       providerStatus: normalizeProviderStatus(parsed.providerStatus),
     };
   } catch {
     return defaults;
   }
-}
-
-function isVisionProvider(value: unknown): value is VisionProvider {
-  return (
-    value === "openai" ||
-    value === "gemini" ||
-    value === "huggingface" ||
-    value === "auto"
-  );
-}
-
-function normalizeProviderStatus(
-  input?: Partial<Record<AiProvider, ProviderConnectionStatus>>,
-): Record<AiProvider, ProviderConnectionStatus> {
-  return {
-    openai: input?.openai ?? defaults.providerStatus!.openai,
-    gemini: input?.gemini ?? defaults.providerStatus!.gemini,
-    huggingface: input?.huggingface ?? defaults.providerStatus!.huggingface,
-  };
 }
 
 function writeStoredSettings(value: StoredVisionSettings) {
@@ -138,7 +205,13 @@ export function getVisionSettings(): VisionSettings {
     provider: stored.provider,
     openaiModel: stored.openaiModel,
     geminiModel: stored.geminiModel,
+    anthropicModel: stored.anthropicModel,
     huggingFaceModel: stored.huggingFaceModel,
+    ollamaModel: stored.ollamaModel,
+    ollamaBaseUrl: process.env.OLLAMA_BASE_URL ?? stored.ollamaBaseUrl,
+    ollamaEnabled: stored.ollamaEnabled,
+    contextAwareChat: stored.contextAwareChat,
+    agenticToolsEnabled: stored.agenticToolsEnabled,
     openaiApiKey:
       process.env.OPENAI_API_KEY ??
       decryptSecret(stored.encryptedOpenaiApiKey),
@@ -146,6 +219,9 @@ export function getVisionSettings(): VisionSettings {
       process.env.GEMINI_API_KEY ??
       process.env.GOOGLE_API_KEY ??
       decryptSecret(stored.encryptedGeminiApiKey),
+    anthropicApiKey:
+      process.env.ANTHROPIC_API_KEY ??
+      decryptSecret(stored.encryptedAnthropicApiKey),
     huggingFaceApiKey:
       process.env.HF_API_KEY ??
       process.env.HUGGINGFACE_API_KEY ??
@@ -155,22 +231,31 @@ export function getVisionSettings(): VisionSettings {
 
 export function getPublicVisionSettings(): PublicVisionSettings {
   const settings = getVisionSettings();
+  const stored = readStoredSettings();
 
   return {
     provider: settings.provider,
     openaiModel: settings.openaiModel,
     geminiModel: settings.geminiModel,
+    anthropicModel: settings.anthropicModel,
     huggingFaceModel: settings.huggingFaceModel,
+    ollamaModel: settings.ollamaModel,
+    ollamaBaseUrl: settings.ollamaBaseUrl,
+    ollamaEnabled: settings.ollamaEnabled,
+    contextAwareChat: settings.contextAwareChat,
+    agenticToolsEnabled: settings.agenticToolsEnabled,
     hasOpenaiApiKey: Boolean(settings.openaiApiKey),
     hasGeminiApiKey: Boolean(settings.geminiApiKey),
+    hasAnthropicApiKey: Boolean(settings.anthropicApiKey),
     hasHuggingFaceApiKey: Boolean(settings.huggingFaceApiKey),
     maskedOpenaiApiKey: maskSecret("openai", settings.openaiApiKey),
     maskedGeminiApiKey: maskSecret("gemini", settings.geminiApiKey),
+    maskedAnthropicApiKey: maskSecret("anthropic", settings.anthropicApiKey),
     maskedHuggingFaceApiKey: maskSecret(
       "huggingface",
       settings.huggingFaceApiKey,
     ),
-    providerStatus: normalizeProviderStatus(readStoredSettings().providerStatus),
+    providerStatus: normalizeProviderStatus(stored.providerStatus),
   };
 }
 
@@ -178,35 +263,66 @@ export function saveVisionSettings(input: {
   provider: VisionProvider;
   openaiModel: string;
   geminiModel: string;
+  anthropicModel?: string;
   huggingFaceModel?: string;
+  ollamaModel?: string;
+  ollamaBaseUrl?: string;
+  ollamaEnabled?: boolean;
+  contextAwareChat?: boolean;
+  agenticToolsEnabled?: boolean;
   openaiApiKey?: string;
   geminiApiKey?: string;
+  anthropicApiKey?: string;
   huggingFaceApiKey?: string;
   clearOpenaiApiKey?: boolean;
   clearGeminiApiKey?: boolean;
+  clearAnthropicApiKey?: boolean;
   clearHuggingFaceApiKey?: boolean;
 }) {
   const current = readStoredSettings();
   const next: StoredVisionSettings = {
-    provider: isVisionProvider(input.provider) ? input.provider : "openai",
+    provider: isVisionProvider(input.provider) ? input.provider : current.provider,
     openaiModel: input.openaiModel.trim() || defaults.openaiModel,
     geminiModel: input.geminiModel.trim() || defaults.geminiModel,
+    anthropicModel:
+      input.anthropicModel?.trim() || current.anthropicModel || defaults.anthropicModel,
     huggingFaceModel:
       input.huggingFaceModel?.trim() || defaults.huggingFaceModel,
+    ollamaModel:
+      input.ollamaModel?.trim() || current.ollamaModel || defaults.ollamaModel,
+    ollamaBaseUrl:
+      input.ollamaBaseUrl?.trim() || current.ollamaBaseUrl || defaults.ollamaBaseUrl,
+    ollamaEnabled:
+      typeof input.ollamaEnabled === "boolean"
+        ? input.ollamaEnabled
+        : current.ollamaEnabled,
+    contextAwareChat:
+      typeof input.contextAwareChat === "boolean"
+        ? input.contextAwareChat
+        : current.contextAwareChat,
+    agenticToolsEnabled:
+      typeof input.agenticToolsEnabled === "boolean"
+        ? input.agenticToolsEnabled
+        : current.agenticToolsEnabled,
     encryptedOpenaiApiKey: current.encryptedOpenaiApiKey,
     encryptedGeminiApiKey: current.encryptedGeminiApiKey,
+    encryptedAnthropicApiKey: current.encryptedAnthropicApiKey,
     encryptedHuggingFaceApiKey: current.encryptedHuggingFaceApiKey,
     providerStatus: normalizeProviderStatus(current.providerStatus),
   };
 
   if (input.clearOpenaiApiKey) delete next.encryptedOpenaiApiKey;
   if (input.clearGeminiApiKey) delete next.encryptedGeminiApiKey;
+  if (input.clearAnthropicApiKey) delete next.encryptedAnthropicApiKey;
   if (input.clearHuggingFaceApiKey) delete next.encryptedHuggingFaceApiKey;
   if (input.openaiApiKey?.trim()) {
     next.encryptedOpenaiApiKey = encryptSecret(input.openaiApiKey.trim());
   }
   if (input.geminiApiKey?.trim()) {
     next.encryptedGeminiApiKey = encryptSecret(input.geminiApiKey.trim());
+  }
+  if (input.anthropicApiKey?.trim()) {
+    next.encryptedAnthropicApiKey = encryptSecret(input.anthropicApiKey.trim());
   }
   if (input.huggingFaceApiKey?.trim()) {
     next.encryptedHuggingFaceApiKey = encryptSecret(
@@ -227,7 +343,10 @@ export function removeProviderApiKey(provider: AiProvider) {
       ...normalizeProviderStatus(current.providerStatus),
       [provider]: {
         status: "offline",
-        message: "AI Offline - Provider belum dikonfigurasi",
+        message:
+          provider === "ollama"
+            ? "Ollama Lokal dinonaktifkan"
+            : "AI Offline - Provider belum dikonfigurasi",
         latencyMs: null,
         testedAt: new Date().toISOString(),
       },
@@ -236,7 +355,9 @@ export function removeProviderApiKey(provider: AiProvider) {
 
   if (provider === "openai") delete next.encryptedOpenaiApiKey;
   if (provider === "gemini") delete next.encryptedGeminiApiKey;
+  if (provider === "anthropic") delete next.encryptedAnthropicApiKey;
   if (provider === "huggingface") delete next.encryptedHuggingFaceApiKey;
+  if (provider === "ollama") next.ollamaEnabled = false;
 
   writeStoredSettings(next);
   logAiEvent("api_removed", { provider });

@@ -1,8 +1,9 @@
 {
   "name": "omni-assistant",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Fondasi desktop virtual assistant dengan Electron, React, dan Tailwind CSS.",
+  "description": "AI Desktop Virtual Assistant dengan Electron, React, Tailwind CSS, Multi-Provider AI, Agentic Tools, Voice, dan System Control.",
+  "author": "Omni Assistant",
   "main": "dist-electron/main.js",
   "browserslist": {
     "production": [
@@ -15,10 +16,73 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:admin": "node scripts/run-admin.mjs dev",
+    "icons": "node scripts/generate-icons.mjs",
     "build": "tsc && vite build && tsc -p electron/tsconfig.json",
     "start": "electron .",
     "start:admin": "node scripts/run-admin.mjs start",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dist:exe": "npm run icons && npm run build && electron-builder --win",
+    "dist:portable": "npm run icons && npm run build && electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.omni.assistant",
+    "productName": "Omni Assistant",
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "config",
+        "to": "config"
+      },
+      {
+        "from": "office-addin",
+        "to": "office-addin"
+      },
+      {
+        "from": "build/tray-icon.png",
+        "to": "tray-icon.png"
+      },
+      {
+        "from": "build/icon.png",
+        "to": "icon.png"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Omni Assistant"
+    },
+    "portable": {
+      "artifactName": "Omni-Assistant-Portable-${version}.exe"
+    }
   },
   "dependencies": {
     "react": "^19.1.0",
@@ -31,6 +95,7 @@
     "@vitejs/plugin-react": "^6.0.2",
     "autoprefixer": "^10.4.21",
     "electron": "^42.4.0",
+    "electron-builder": "^26.18.0",
     "postcss": "^8.5.3",
     "tailwindcss": "^3.4.17",
     "typescript": "~5.8.3",

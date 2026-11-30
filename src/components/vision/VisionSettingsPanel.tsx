@@ -19,34 +19,49 @@ const providerOptions: Array<{ id: VisionProvider; label: string }> = [
   { id: "auto", label: "Auto" },
   { id: "openai", label: "OpenAI" },
   { id: "gemini", label: "Gemini" },
-  { id: "huggingface", label: "HuggingFace" },
+  { id: "anthropic", label: "Claude" },
+  { id: "ollama", label: "Ollama" },
+  { id: "huggingface", label: "HF" },
 ];
 
-const providerRows: Array<{
-  id: AiProvider;
+const cloudProviderRows: Array<{
+  id: Exclude<AiProvider, "ollama">;
   label: string;
   keyPlaceholder: string;
   modelLabel: string;
+  presets: string[];
 }> = [
   {
     id: "openai",
-    label: "OpenAI",
+    label: "OpenAI (Chat + Vision + Voice)",
     keyPlaceholder: "sk-...",
     modelLabel: "Model OpenAI",
+    presets: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna"],
   },
   {
     id: "gemini",
-    label: "Gemini",
+    label: "Google Gemini (Chat + Vision + Voice)",
     keyPlaceholder: "AIza...",
     modelLabel: "Model Gemini",
+    presets: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-argon"],
+  },
+  {
+    id: "anthropic",
+    label: "Anthropic Claude (Chat + Vision)",
+    keyPlaceholder: "sk-ant-...",
+    modelLabel: "Model Claude",
+    presets: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"],
   },
   {
     id: "huggingface",
-    label: "HuggingFace",
+    label: "HuggingFace (Text Chat)",
     keyPlaceholder: "hf_...",
     modelLabel: "Model HuggingFace",
+    presets: ["Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen3-8B"],
   },
 ];
+
+const ollamaPresets = ["qwen3:8b", "llama3.2-vision", "gemma3:4b"];
 
 export function VisionSettingsPanel({
   settings,
@@ -58,11 +73,22 @@ export function VisionSettingsPanel({
   const [provider, setProvider] = useState<VisionProvider>(settings.provider);
   const [openaiModel, setOpenaiModel] = useState(settings.openaiModel);
   const [geminiModel, setGeminiModel] = useState(settings.geminiModel);
+  const [anthropicModel, setAnthropicModel] = useState(settings.anthropicModel);
   const [huggingFaceModel, setHuggingFaceModel] = useState(
     settings.huggingFaceModel,
   );
+  const [ollamaModel, setOllamaModel] = useState(settings.ollamaModel);
+  const [ollamaBaseUrl, setOllamaBaseUrl] = useState(settings.ollamaBaseUrl);
+  const [ollamaEnabled, setOllamaEnabled] = useState(settings.ollamaEnabled);
+  const [contextAwareChat, setContextAwareChat] = useState(
+    settings.contextAwareChat,
+  );
+  const [agenticToolsEnabled, setAgenticToolsEnabled] = useState(
+    settings.agenticToolsEnabled,
+  );
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [geminiApiKey, setGeminiApiKey] = useState("");
+  const [anthropicApiKey, setAnthropicApiKey] = useState("");
   const [huggingFaceApiKey, setHuggingFaceApiKey] = useState("");
   const [isBusy, setIsBusy] = useState<AiProvider | "save" | null>(null);
   const [status, setStatus] = useState("");
@@ -71,16 +97,29 @@ export function VisionSettingsPanel({
     setProvider(settings.provider);
     setOpenaiModel(settings.openaiModel);
     setGeminiModel(settings.geminiModel);
+    setAnthropicModel(settings.anthropicModel);
     setHuggingFaceModel(settings.huggingFaceModel);
+    setOllamaModel(settings.ollamaModel);
+    setOllamaBaseUrl(settings.ollamaBaseUrl);
+    setOllamaEnabled(settings.ollamaEnabled);
+    setContextAwareChat(settings.contextAwareChat);
+    setAgenticToolsEnabled(settings.agenticToolsEnabled);
   }, [settings]);
 
-  const buildInput = (override?: Partial<VisionSettingsInput>) => ({
+  const buildInput = (override?: Partial<VisionSettingsInput>): VisionSettingsInput => ({
     provider,
     openaiModel,
     geminiModel,
+    anthropicModel,
     huggingFaceModel,
+    ollamaModel,
+    ollamaBaseUrl,
+    ollamaEnabled,
+    contextAwareChat,
+    agenticToolsEnabled,
     openaiApiKey,
     geminiApiKey,
+    anthropicApiKey,
     huggingFaceApiKey,
     ...override,
   });
@@ -89,6 +128,7 @@ export function VisionSettingsPanel({
     const next = await onSave(buildInput(override));
     setOpenaiApiKey("");
     setGeminiApiKey("");
+    setAnthropicApiKey("");
     setHuggingFaceApiKey("");
     return next;
   };
@@ -98,7 +138,7 @@ export function VisionSettingsPanel({
     setStatus("");
     try {
       await saveSettings();
-      setStatus("Pengaturan AI tersimpan dengan storage terenkripsi.");
+      setStatus("Pengaturan AI tersimpan terenkripsi.");
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Pengaturan gagal disimpan.");
     } finally {
@@ -111,9 +151,9 @@ export function VisionSettingsPanel({
     setStatus("");
     try {
       await saveSettings();
-      setStatus(`${formatProvider(target)} API tersimpan.`);
+      setStatus(`${formatProvider(target)} tersimpan.`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "API gagal disimpan.");
+      setStatus(error instanceof Error ? error.message : "Gagal menyimpan.");
     } finally {
       setIsBusy(null);
     }
@@ -126,10 +166,12 @@ export function VisionSettingsPanel({
       await onRemoveApiKey(target);
       if (target === "openai") setOpenaiApiKey("");
       if (target === "gemini") setGeminiApiKey("");
+      if (target === "anthropic") setAnthropicApiKey("");
       if (target === "huggingface") setHuggingFaceApiKey("");
-      setStatus(`${formatProvider(target)} API key dihapus.`);
+      if (target === "ollama") setOllamaEnabled(false);
+      setStatus(`${formatProvider(target)} direset.`);
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "API key gagal dihapus.");
+      setStatus(error instanceof Error ? error.message : "Gagal menghapus.");
     } finally {
       setIsBusy(null);
     }
@@ -153,13 +195,17 @@ export function VisionSettingsPanel({
     }
   };
 
+  const ollamaStatus = settings.providerStatus.ollama;
+
   return (
-    <section className="max-h-[430px] overflow-y-auto border-b border-slate-200 bg-slate-50 px-4 py-3">
+    <section className="max-h-[450px] overflow-y-auto border-b border-slate-200 bg-slate-50 px-4 py-3">
       <div className="mb-3 flex items-center justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-slate-900">AI Vision</h2>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Pengaturan AI, Agent &amp; Vision
+          </h2>
           <p className="text-[11px] text-slate-500">
-            Screenshot hanya dikirim saat analisis diminta.
+            Mendukung OpenAI, Gemini, Claude, HuggingFace &amp; Ollama Lokal.
           </p>
         </div>
         <button
@@ -171,59 +217,94 @@ export function VisionSettingsPanel({
         </button>
       </div>
 
+      {/* Mode Provider */}
       <div className="mb-3">
         <p className="mb-1 text-[11px] font-semibold text-slate-700">
-          Provider mode
+          Provider aktif
         </p>
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-3 gap-1.5">
           {providerOptions.map((item) => (
             <button
               key={item.id}
               type="button"
               onClick={() => setProvider(item.id)}
-              className={`rounded-xl border px-2 py-2 text-[10px] font-semibold ${
+              className={`rounded-xl border px-2 py-1.5 text-[10px] font-semibold transition ${
                 provider === item.id
                   ? "border-indigo-500 bg-indigo-50 text-indigo-700"
-                  : "border-slate-200 bg-white text-slate-600"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
               }`}
             >
               {item.label}
             </button>
           ))}
         </div>
-        <p className="mt-2 text-[10px] text-slate-500">
-          Auto: vision memakai OpenAI/Gemini, Coding memprioritaskan
-          OpenAI/HuggingFace, Desain memprioritaskan Gemini/OpenAI.
+        <p className="mt-1.5 text-[10px] text-slate-500">
+          Auto memilih provider terkonfigurasi terbaik (Coding: Claude/OpenAI,
+          Desain: Gemini/Claude, Vision: OpenAI/Gemini/Claude/Ollama).
         </p>
       </div>
 
+      {/* Agentic & Context Awareness toggles */}
+      <div className="mb-3 grid grid-cols-2 gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5">
+        <label className="flex cursor-pointer items-start gap-2 text-[10px] text-slate-700">
+          <input
+            type="checkbox"
+            checked={contextAwareChat}
+            onChange={(e) => setContextAwareChat(e.target.checked)}
+            className="mt-0.5 rounded border-slate-300 text-indigo-600"
+          />
+          <span>
+            <strong className="block text-slate-800">Konteks PC Real-Time</strong>
+            Sertakan profil aktif, RAM, suhu &amp; catatan memori ke chat AI.
+          </span>
+        </label>
+        <label className="flex cursor-pointer items-start gap-2 text-[10px] text-slate-700">
+          <input
+            type="checkbox"
+            checked={agenticToolsEnabled}
+            onChange={(e) => setAgenticToolsEnabled(e.target.checked)}
+            className="mt-0.5 rounded border-slate-300 text-indigo-600"
+          />
+          <span>
+            <strong className="block text-slate-800">Agentic Tools Aman</strong>
+            Izinkan Omni cek status PC, baca clipboard, simpan memori &amp; aksi aman.
+          </span>
+        </label>
+      </div>
+
+      {/* Cloud Providers */}
       <div className="space-y-2">
-        {providerRows.map((row) => (
+        {cloudProviderRows.map((row) => (
           <ProviderConfigCard
             key={row.id}
             provider={row.id}
             label={row.label}
             modelLabel={row.modelLabel}
             keyPlaceholder={row.keyPlaceholder}
+            presets={row.presets}
             settings={settings}
             modelValue={getModelValue(row.id, {
               openaiModel,
               geminiModel,
+              anthropicModel,
               huggingFaceModel,
             })}
             apiKeyValue={getApiKeyValue(row.id, {
               openaiApiKey,
               geminiApiKey,
+              anthropicApiKey,
               huggingFaceApiKey,
             })}
             onModelChange={(value) => {
               if (row.id === "openai") setOpenaiModel(value);
               if (row.id === "gemini") setGeminiModel(value);
+              if (row.id === "anthropic") setAnthropicModel(value);
               if (row.id === "huggingface") setHuggingFaceModel(value);
             }}
             onApiKeyChange={(value) => {
               if (row.id === "openai") setOpenaiApiKey(value);
               if (row.id === "gemini") setGeminiApiKey(value);
+              if (row.id === "anthropic") setAnthropicApiKey(value);
               if (row.id === "huggingface") setHuggingFaceApiKey(value);
             }}
             onSave={() => handleSaveProvider(row.id)}
@@ -233,12 +314,83 @@ export function VisionSettingsPanel({
             busy={isBusy === row.id}
           />
         ))}
-      </div>
 
-      <p className="mt-2 text-[10px] text-slate-500">
-        Token HuggingFace hanya perlu permission: Make calls to Inference
-        Providers.
-      </p>
+        {/* Local Ollama Card (Offline / Private / Free) */}
+        <div className="rounded-xl border border-emerald-200/80 bg-white p-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-[11px] font-semibold text-slate-800">
+                Ollama Lokal (Offline · Gratis · Tanpa API Key)
+              </p>
+              <p className="text-[10px] text-slate-500">
+                {ollamaStatus?.status === "connected"
+                  ? `Connected${ollamaStatus.latencyMs ? ` - ${ollamaStatus.latencyMs} ms` : ""}`
+                  : ollamaEnabled
+                    ? ollamaStatus?.message || "Aktif - belum dites"
+                    : "Nonaktif - aktifkan untuk memakai LLM lokal"}
+              </p>
+            </div>
+            <label className="flex cursor-pointer items-center gap-1.5 text-[10px] font-semibold text-emerald-700">
+              <input
+                type="checkbox"
+                checked={ollamaEnabled}
+                onChange={(e) => setOllamaEnabled(e.target.checked)}
+                className="rounded border-slate-300 text-emerald-600"
+              />
+              Aktif
+            </label>
+          </div>
+
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <label className="text-[10px] font-medium text-slate-600">
+              Model Ollama
+              <input
+                value={ollamaModel}
+                onChange={(e) => setOllamaModel(e.target.value)}
+                placeholder="qwen3:8b"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-emerald-400"
+              />
+            </label>
+            <label className="text-[10px] font-medium text-slate-600">
+              Base URL
+              <input
+                value={ollamaBaseUrl}
+                onChange={(e) => setOllamaBaseUrl(e.target.value)}
+                placeholder="http://127.0.0.1:11434"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-emerald-400"
+              />
+            </label>
+          </div>
+
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {ollamaPresets.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setOllamaModel(preset)}
+                className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 hover:bg-emerald-100 hover:text-emerald-800"
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-2 grid grid-cols-2 gap-1.5">
+            <SmallActionButton
+              disabled={Boolean(isBusy)}
+              onClick={() => handleSaveProvider("ollama")}
+            >
+              {isBusy === "ollama" ? "..." : "Simpan Ollama"}
+            </SmallActionButton>
+            <SmallActionButton
+              disabled={Boolean(isBusy)}
+              onClick={() => handleTest("ollama")}
+            >
+              Test Koneksi Lokal
+            </SmallActionButton>
+          </div>
+        </div>
+      </div>
 
       <div className="mt-3 flex items-center justify-between gap-3">
         <span className="text-[10px] text-slate-500">{status}</span>
@@ -248,7 +400,7 @@ export function VisionSettingsPanel({
           onClick={handleSave}
           className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:opacity-60"
         >
-          {isBusy === "save" ? "Menyimpan..." : "Simpan"}
+          {isBusy === "save" ? "Menyimpan..." : "Simpan Semua"}
         </button>
       </div>
     </section>
@@ -260,6 +412,7 @@ function ProviderConfigCard({
   label,
   modelLabel,
   keyPlaceholder,
+  presets,
   settings,
   modelValue,
   apiKeyValue,
@@ -271,10 +424,11 @@ function ProviderConfigCard({
   disabled,
   busy,
 }: {
-  provider: AiProvider;
+  provider: Exclude<AiProvider, "ollama">;
   label: string;
   modelLabel: string;
   keyPlaceholder: string;
+  presets: string[];
   settings: VisionSettings;
   modelValue: string;
   apiKeyValue: string;
@@ -292,13 +446,17 @@ function ProviderConfigCard({
       ? settings.hasOpenaiApiKey
       : provider === "gemini"
         ? settings.hasGeminiApiKey
-        : settings.hasHuggingFaceApiKey;
+        : provider === "anthropic"
+          ? settings.hasAnthropicApiKey
+          : settings.hasHuggingFaceApiKey;
   const maskedKey =
     provider === "openai"
       ? settings.maskedOpenaiApiKey
       : provider === "gemini"
         ? settings.maskedGeminiApiKey
-        : settings.maskedHuggingFaceApiKey;
+        : provider === "anthropic"
+          ? settings.maskedAnthropicApiKey
+          : settings.maskedHuggingFaceApiKey;
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -310,8 +468,14 @@ function ProviderConfigCard({
             {connection?.latencyMs ? ` - ${connection.latencyMs} ms` : ""}
           </p>
         </div>
-        <span className={`rounded-full px-2 py-1 text-[9px] font-semibold ${statusClass(connection?.status, hasKey)}`}>
-          {connection?.status === "connected" ? "Connected" : hasKey ? "Saved" : "Offline"}
+        <span
+          className={`rounded-full px-2 py-0.5 text-[9px] font-semibold ${statusClass(connection?.status, hasKey)}`}
+        >
+          {connection?.status === "connected"
+            ? "Connected"
+            : hasKey
+              ? "Saved"
+              : "Offline"}
         </span>
       </div>
 
@@ -321,7 +485,7 @@ function ProviderConfigCard({
           <input
             value={modelValue}
             onChange={(event) => onModelChange(event.target.value)}
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
+            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400"
           />
         </label>
         <label className="text-[10px] font-medium text-slate-600">
@@ -332,9 +496,26 @@ function ProviderConfigCard({
             onChange={(event) => onApiKeyChange(event.target.value)}
             placeholder={hasKey ? maskedKey : keyPlaceholder}
             autoComplete="off"
-            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-2 text-xs text-slate-800 outline-none focus:border-indigo-400"
+            className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-indigo-400"
           />
         </label>
+      </div>
+
+      <div className="mt-1.5 flex flex-wrap gap-1">
+        {presets.map((preset) => (
+          <button
+            key={preset}
+            type="button"
+            onClick={() => onModelChange(preset)}
+            className={`rounded-md px-1.5 py-0.5 text-[9px] font-medium transition ${
+              modelValue === preset
+                ? "bg-indigo-100 text-indigo-700"
+                : "bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700"
+            }`}
+          >
+            {preset}
+          </button>
+        ))}
       </div>
 
       <div className="mt-2 grid grid-cols-3 gap-1.5">
@@ -366,7 +547,7 @@ function SmallActionButton({
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold text-slate-700 disabled:opacity-50"
+      className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
     >
       {children}
     </button>
@@ -374,34 +555,40 @@ function SmallActionButton({
 }
 
 function getModelValue(
-  provider: AiProvider,
+  provider: Exclude<AiProvider, "ollama">,
   models: {
     openaiModel: string;
     geminiModel: string;
+    anthropicModel: string;
     huggingFaceModel: string;
   },
 ) {
   if (provider === "openai") return models.openaiModel;
   if (provider === "gemini") return models.geminiModel;
+  if (provider === "anthropic") return models.anthropicModel;
   return models.huggingFaceModel;
 }
 
 function getApiKeyValue(
-  provider: AiProvider,
+  provider: Exclude<AiProvider, "ollama">,
   keys: {
     openaiApiKey: string;
     geminiApiKey: string;
+    anthropicApiKey: string;
     huggingFaceApiKey: string;
   },
 ) {
   if (provider === "openai") return keys.openaiApiKey;
   if (provider === "gemini") return keys.geminiApiKey;
+  if (provider === "anthropic") return keys.anthropicApiKey;
   return keys.huggingFaceApiKey;
 }
 
 function formatProvider(provider: AiProvider) {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
+  if (provider === "anthropic") return "Claude";
+  if (provider === "ollama") return "Ollama Lokal";
   return "HuggingFace";
 }
 
@@ -443,7 +630,7 @@ function formatTestResult(result: ProviderTestResult) {
   if (result.status === "invalid_api_key") return `Invalid API Key${latency}`;
   if (result.status === "timeout") return `Timeout${latency}`;
   if (result.status === "model_not_available") {
-    return `Model not available${latency}`;
+    return `${result.message}${latency}`;
   }
   if (result.status === "quota_exceeded") return `Quota exceeded${latency}`;
   return `${result.message}${latency}`;

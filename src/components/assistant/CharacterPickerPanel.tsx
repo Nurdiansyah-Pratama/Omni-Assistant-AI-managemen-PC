@@ -1,0 +1,113 @@
+import {
+  assistantCharacters,
+  type AssistantCharacterId,
+} from "../../config/assistantCharacters";
+import { assistantThemes } from "../../config/assistantThemes";
+import type { AssistantTheme } from "../../types/assistantTheme";
+import { OmniRobot } from "./OmniRobot";
+
+interface CharacterPickerPanelProps {
+  selectedCharacterId: AssistantCharacterId;
+  onSelectCharacter: (characterId: AssistantCharacterId) => void;
+  theme: AssistantTheme;
+  selectedThemeId: string;
+  onSelectTheme: (themeId: string) => void;
+  onClose: () => void;
+}
+
+export function CharacterPickerPanel({
+  selectedCharacterId,
+  onSelectCharacter,
+  theme,
+  selectedThemeId,
+  onSelectTheme,
+  onClose,
+}: CharacterPickerPanelProps) {
+  return (
+    <section className="max-h-[430px] overflow-y-auto border-b border-slate-200 bg-slate-50 px-4 py-3">
+      <div className="mb-3 flex items-center justify-between">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Pilih Karakter &amp; Skin Warna
+          </h2>
+          <p className="text-[11px] text-slate-500">
+            Semua karakter menggunakan 5 skin warna klasik secara real-time.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:bg-slate-200"
+        >
+          Tutup
+        </button>
+      </div>
+
+      {/* 5 Character Cards Grid */}
+      <div className="grid grid-cols-3 gap-2">
+        {assistantCharacters.map((item) => {
+          const isSelected = item.id === selectedCharacterId;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectCharacter(item.id)}
+              aria-pressed={isSelected}
+              className={`group flex flex-col items-center rounded-2xl border p-2 text-center transition ${
+                isSelected
+                  ? "border-indigo-500 bg-indigo-50/80 ring-2 ring-indigo-200"
+                  : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
+              }`}
+            >
+              <div className="grid h-20 w-full place-items-center overflow-hidden rounded-xl bg-slate-900/95 p-1">
+                <OmniRobot
+                  theme={theme}
+                  characterId={item.id}
+                  animated={isSelected}
+                  className="h-[72px] w-auto transition-transform duration-200 group-hover:scale-105"
+                />
+              </div>
+              <span className="mt-1.5 text-xs font-semibold text-slate-800">
+                {item.name}
+              </span>
+              <span className="text-[9px] leading-tight text-slate-500">
+                {item.tagline}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Existing 5 Classic Color Skins */}
+      <div className="mt-3 rounded-xl border border-slate-200 bg-white p-2.5">
+        <p className="mb-1.5 text-[10px] font-semibold text-slate-600">
+          Skin Warna (Klasik)
+        </p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {assistantThemes.map((skin) => {
+            const isSelected = skin.id === selectedThemeId;
+            return (
+              <button
+                key={skin.id}
+                type="button"
+                onClick={() => onSelectTheme(skin.id)}
+                aria-pressed={isSelected}
+                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium transition ${
+                  isSelected
+                    ? "border-slate-800 bg-slate-900 text-white shadow-sm"
+                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <span
+                  className="h-3 w-3 rounded-full border border-white/80"
+                  style={{ backgroundColor: skin.accent }}
+                />
+                <span>{skin.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}

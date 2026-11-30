@@ -1,9 +1,10 @@
 import type { NativeImage } from "electron";
 import type { VisionSettings } from "./visionSettings";
 import { logAiEvent } from "./ai/ai_logger";
+import { DEFAULT_OLLAMA_BASE_URL } from "./ai/ollama_provider";
 
 export type VisionMode = "general" | "coding" | "design";
-export type VisionCapableProvider = "openai" | "gemini";
+export type VisionCapableProvider = "openai" | "gemini" | "anthropic" | "ollama";
 
 const modeInstructions: Record<VisionMode, string> = {
   general:
@@ -49,6 +50,14 @@ function getErrorMessage(payload: unknown, fallback: string) {
   ) {
     return payload.error.message;
   }
+  if (
+    payload &&
+    typeof payload === "object" &&
+    "error" in payload &&
+    typeof payload.error === "string"
+  ) {
+    return payload.error;
+  }
 
   return fallback;
 }
@@ -83,10 +92,10 @@ async function analyzeWithOpenAI(
           ],
         },
       ],
-      text: { verbosity: "low" },
+      max_output_tokens: 1200,
     }),
   });
-  const payload = (await response.json()) as {
+  const payload = (await response.json().catch(() => undefined)) as {
     output_text?: string;
     output?: Array<{
       type?: string;
@@ -101,8 +110,8 @@ async function analyzeWithOpenAI(
   }
 
   const text =
-    payload.output_text ??
-    payload.output
+    payload?.output_text ??
+    payload?.output
       ?.flatMap((item) => item.content ?? [])
       .find((item) => item.type === "output_text")?.text;
 
@@ -146,14 +155,14 @@ async function analyzeWithGemini(
         ],
         generationConfig: {
           temperature: 0.2,
-          maxOutputTokens: 700,
+          maxOutputTokens: 1200,
         },
       }),
     },
   );
-  const payload = (await response.json()) as {
+  const payload = (await response.json().catch(() => undefined)) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
   };
 
@@ -163,12 +172,117 @@ async function analyzeWithGemini(
     );
   }
 
-  const text = payload.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? "")
+  const text = payload?.candidates?.[0]?.content?.parts
+    ?.filter((part) => !part.thought)
+    .map((part) => part.text ?? "")
     .join("")
     .trim();
 
   if (!text) throw new Error("Gemini tidak mengembalikan hasil analisis.");
+  return text;
+}
+
+async function analyzeWithAnthropic(
+  image: NativeImage,
+  prompt: string,
+  settings: VisionSettings,
+) {
+  if (!settings.anthropicApiKey) {
+    throw new Error("API key Anthropic Claude belum dikonfigurasi.");
+  }
+
+  const base64Image = getDataUrl(image).split(",")[1];
+  const response = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": settings.anthropicApiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: settings.anthropicModel,
+      max_tokens: 1200,
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              source: {
+                type: "base64",
+                media_type: "image/jpeg",
+                data: base64Image,
+              },
+            },
+            {
+              type: "text",
+              text: prompt,
+            },
+          ],
+        },
+      ],
+    }),
+  });
+
+  const payload = (await response.json().catch(() => undefined)) as {
+    content?: Array<{ type?: string; text?: string }>;
+  };
+
+  if (!response.ok) {
+    throw new Error(
+      getErrorMessage(payload, `Claude gagal dengan status ${response.status}.`),
+    );
+  }
+
+  const text = payload?.content
+    ?.filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("")
+    .trim();
+
+  if (!text) throw new Error("Claude tidak mengembalikan hasil analisis.");
+  return text;
+}
+
+async function analyzeWithOllama(
+  image: NativeImage,
+  prompt: string,
+  settings: VisionSettings,
+) {
+  const baseUrl = (settings.ollamaBaseUrl || DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, "");
+  const base64Image = getDataUrl(image).split(",")[1];
+  const response = await fetch(`${baseUrl}/api/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: settings.ollamaModel,
+      stream: false,
+      messages: [
+        {
+          role: "user",
+          content: prompt,
+          images: [base64Image],
+        },
+      ],
+    }),
+  });
+
+  const payload = (await response.json().catch(() => undefined)) as {
+    message?: { content?: string };
+    error?: string;
+  };
+
+  if (!response.ok || payload?.error) {
+    throw new Error(
+      getErrorMessage(
+        payload,
+        `Ollama vision gagal (${response.status}). Pastikan model mendukung vision (mis. qwen2.5vl / llama3.2-vision).`,
+      ),
+    );
+  }
+
+  const text = payload?.message?.content?.trim();
+  if (!text) throw new Error("Ollama tidak mengembalikan hasil analisis.");
   return text;
 }
 
@@ -188,7 +302,9 @@ export async function analyzeScreenshot(input: {
   });
 
   if (!candidates.length) {
-    throw new Error("Provider ini tidak mendukung vision. Gunakan OpenAI atau Gemini.");
+    throw new Error(
+      "Provider ini tidak mendukung vision atau belum dikonfigurasi. Gunakan OpenAI, Gemini, Claude, atau Ollama vision.",
+    );
   }
 
   let lastError: Error | null = null;
@@ -198,7 +314,11 @@ export async function analyzeScreenshot(input: {
       const analysis =
         provider === "gemini"
           ? await analyzeWithGemini(input.image, prompt, input.settings)
-          : await analyzeWithOpenAI(input.image, prompt, input.settings);
+          : provider === "anthropic"
+            ? await analyzeWithAnthropic(input.image, prompt, input.settings)
+            : provider === "ollama"
+              ? await analyzeWithOllama(input.image, prompt, input.settings)
+              : await analyzeWithOpenAI(input.image, prompt, input.settings);
       return { analysis, provider };
     } catch (error) {
       lastError =
@@ -215,22 +335,25 @@ export async function analyzeScreenshot(input: {
 
 function getVisionCandidates(settings: VisionSettings): VisionCapableProvider[] {
   if (settings.provider === "huggingface") return [];
-  if (settings.provider === "openai") {
-    return settings.openaiApiKey
-      ? ["openai", ...(settings.geminiApiKey ? ["gemini" as const] : [])]
-      : settings.geminiApiKey
-        ? ["gemini"]
-        : [];
-  }
-  if (settings.provider === "gemini") {
-    return settings.geminiApiKey
-      ? ["gemini", ...(settings.openaiApiKey ? ["openai" as const] : [])]
-      : settings.openaiApiKey
-        ? ["openai"]
-        : [];
-  }
-  return [
+
+  const available: VisionCapableProvider[] = [
     ...(settings.openaiApiKey ? ["openai" as const] : []),
     ...(settings.geminiApiKey ? ["gemini" as const] : []),
+    ...(settings.anthropicApiKey ? ["anthropic" as const] : []),
+    ...(settings.ollamaEnabled ? ["ollama" as const] : []),
   ];
+
+  if (settings.provider === "auto") return available;
+
+  const preferred = settings.provider as VisionCapableProvider;
+  const preferredAvailable =
+    preferred === "ollama"
+      ? true
+      : available.includes(preferred);
+
+  if (!preferredAvailable) {
+    return available;
+  }
+
+  return [preferred, ...available.filter((p) => p !== preferred)];
 }

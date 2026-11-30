@@ -28,6 +28,7 @@ export interface OmniMemory {
     { success: number; failed: number; blocked: number; lastResult: string | null }
   >;
   preferences: Record<string, unknown>;
+  userNotes: Array<{ id: string; note: string; createdAt: string }>;
   manualRules: string[];
   workflowHistory: Array<{ name: string; createdAt: string; result: string }>;
   decisions: Array<{ note: string; createdAt: string }>;
@@ -49,6 +50,7 @@ const emptyMemory: OmniMemory = {
   preferences: {
     neverCloseProcesses: ["explorer", "chrome", "Code", "devenv", "Unity"],
   },
+  userNotes: [],
   manualRules: [],
   workflowHistory: [],
   decisions: [],
@@ -87,6 +89,7 @@ function normalizeMemory(input: Partial<OmniMemory> | OmniMemory): OmniMemory {
       ...emptyMemory.preferences,
       ...(input.preferences ?? {}),
     },
+    userNotes: Array.isArray(input.userNotes) ? input.userNotes : [],
     manualRules: Array.isArray(input.manualRules) ? input.manualRules : [],
     workflowHistory: Array.isArray(input.workflowHistory)
       ? input.workflowHistory
@@ -103,6 +106,12 @@ function sanitizeMemory(memory: OmniMemory): OmniMemory {
   );
   clone.manualRules = clone.manualRules.filter(
     (item) => !/password|token|api[_ -]?key|secret/i.test(item),
+  );
+  clone.userNotes = clone.userNotes.filter(
+    (item) =>
+      typeof item?.note === "string" &&
+      Boolean(item.note.trim()) &&
+      !/password|token|api[_ -]?key|secret|sk-[a-z0-9]/i.test(item.note),
   );
   clone.updatedAt = new Date().toISOString();
   return clone;
@@ -123,6 +132,53 @@ function flushMemoryToDisk() {
   try {
     writeJsonFile(getMemoryFile(), cachedMemory);
   } catch {}
+}
+
+export function flushMemorySync() {
+  if (saveMemoryTimer) {
+    clearTimeout(saveMemoryTimer);
+    saveMemoryTimer = null;
+  }
+  flushMemoryToDisk();
+}
+
+export function getUserNotes() {
+  return getMemory().userNotes;
+}
+
+export function addUserNote(rawNote: string) {
+  const note = rawNote.trim().slice(0, 280);
+  if (!note) return { ok: false as const, reason: "Catatan kosong." };
+  if (/password|token|api[_ -]?key|secret|sk-[a-z0-9]/i.test(note)) {
+    return {
+      ok: false as const,
+      reason: "Catatan ditolak karena mengandung kata sensitif (password/token/API key).",
+    };
+  }
+  const memory = getMemory();
+  const exists = memory.userNotes.some(
+    (item) => item.note.toLowerCase() === note.toLowerCase(),
+  );
+  if (exists) {
+    return { ok: true as const, note, duplicate: true };
+  }
+  memory.userNotes = appendBounded(
+    memory.userNotes,
+    {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      note,
+      createdAt: new Date().toISOString(),
+    },
+    50,
+  );
+  saveMemory(memory, true);
+  return { ok: true as const, note, duplicate: false };
+}
+
+export function removeUserNote(id: string) {
+  const memory = getMemory();
+  memory.userNotes = memory.userNotes.filter((item) => item.id !== id);
+  return saveMemory(memory, true);
 }
 
 export function saveMemory(memory: OmniMemory, immediate = false): OmniMemory {

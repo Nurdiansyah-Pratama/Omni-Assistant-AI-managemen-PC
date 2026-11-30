@@ -8,7 +8,11 @@ import type {
   VisionSettings,
   VisionSettingsInput,
 } from "./types/vision";
-import type { ChatRequest, ChatResponse } from "./types/chat";
+import type {
+  ChatRequest,
+  ChatResponse,
+  ChatStreamEvent,
+} from "./types/chat";
 import type {
   AutomationSettings,
   BatteryMode,
@@ -21,6 +25,24 @@ import type {
   DashboardSnapshot,
   SafetySettings,
 } from "./types/dashboard";
+
+export interface QuickActionEvent {
+  type: "toggle-chat" | "open-chat" | "analyze-screen" | "clipboard-ask";
+  payload?: string;
+}
+
+export interface VoiceTranscribeResponse {
+  ok: boolean;
+  text?: string;
+  provider?: "gemini" | "openai";
+  error?: string;
+}
+
+export interface UserMemoryNote {
+  id: string;
+  note: string;
+  createdAt: string;
+}
 
 declare global {
   interface Window {
@@ -43,6 +65,24 @@ declare global {
         result: ProviderTestResult;
       }>;
       chat: (input: ChatRequest) => Promise<ChatResponse>;
+      chatStream: (input: ChatRequest) => Promise<ChatResponse>;
+      abortChat: () => void;
+      onChatStreamEvent: (
+        callback: (event: ChatStreamEvent) => void,
+      ) => () => void;
+      onQuickAction: (
+        callback: (action: QuickActionEvent) => void,
+      ) => () => void;
+      transcribeAudio: (input: {
+        audioBase64: string;
+        mimeType?: string;
+      }) => Promise<VoiceTranscribeResponse>;
+      readClipboard: () => Promise<string>;
+      getMemoryNotes: () => Promise<UserMemoryNote[]>;
+      addMemoryNote: (
+        note: string,
+      ) => Promise<{ ok: boolean; note?: string; reason?: string }>;
+      removeMemoryNote: (id: string) => Promise<unknown>;
       getSystemStatus: () => Promise<SystemStatus>;
       getAutomationSettings: () => Promise<AutomationSettings>;
       freeUpMemory: () => Promise<MemoryCleanupResult>;

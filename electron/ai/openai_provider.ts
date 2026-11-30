@@ -4,6 +4,7 @@ import {
   ProviderError,
   type ChatProviderInput,
   type ChatProviderResult,
+  type StreamCallback,
 } from "./base_provider";
 import { buildSystemPrompt } from "./prompt_builder";
 
@@ -38,8 +39,22 @@ function getOutputText(payload: unknown) {
 
 export async function requestOpenAIProvider(
   input: ChatProviderInput,
+  onDelta?: StreamCallback,
 ): Promise<ChatProviderResult> {
   const startedAt = Date.now();
+  const stream = Boolean(onDelta);
+  const instructions =
+    input.systemPromptOverride ??
+    buildSystemPrompt({
+      mode: input.mode,
+      focus: input.focus,
+      provider: "openai",
+      model: input.model,
+      liveContextSummary: input.liveContextSummary,
+      memoryNotes: input.memoryNotes,
+      enableTools: input.enableTools,
+    });
+
   const response = await fetch(OPENAI_RESPONSES_URL, {
     method: "POST",
     headers: {
@@ -48,20 +63,16 @@ export async function requestOpenAIProvider(
     },
     body: JSON.stringify({
       model: input.model,
-      instructions: buildSystemPrompt({
-        mode: input.mode,
-        focus: input.focus,
-        provider: "openai",
-        model: input.model,
-      }),
+      instructions,
       input: input.messages,
-      max_output_tokens: 900,
+      max_output_tokens: 2048,
+      stream,
     }),
     signal: input.signal,
   });
-  const payload = (await response.json().catch(() => undefined)) as unknown;
 
   if (!response.ok) {
+    const payload = (await response.json().catch(() => undefined)) as unknown;
     const detail = getErrorDetail(payload);
     throw classifyHttpError(
       response.status,
@@ -69,6 +80,65 @@ export async function requestOpenAIProvider(
     );
   }
 
+  if (stream && response.body && onDelta) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let fullText = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            type?: string;
+            delta?: string;
+            text?: string;
+          };
+          if (
+            parsed.type === "response.output_text.delta" &&
+            typeof parsed.delta === "string"
+          ) {
+            fullText += parsed.delta;
+            onDelta(parsed.delta);
+          } else if (
+            parsed.type === "response.output_text.done" &&
+            !fullText &&
+            typeof parsed.text === "string"
+          ) {
+            fullText = parsed.text;
+            onDelta(parsed.text);
+          }
+        } catch {
+          // Ignore incomplete SSE line
+        }
+      }
+    }
+
+    const trimmed = fullText.trim();
+    if (!trimmed) {
+      throw new ProviderError("request_failed", "OpenAI tidak mengembalikan jawaban teks.");
+    }
+
+    return {
+      provider: "openai",
+      model: input.model,
+      message: trimmed,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  const payload = (await response.json().catch(() => undefined)) as unknown;
   const message = getOutputText(payload);
   if (!message) {
     throw new ProviderError("request_failed", "OpenAI tidak mengembalikan jawaban teks.");
@@ -93,5 +163,6 @@ export async function testOpenAIProvider(input: {
     mode: "general",
     messages: [{ role: "user", content: "Reply with OK." }],
     signal: input.signal,
+    enableTools: false,
   });
 }

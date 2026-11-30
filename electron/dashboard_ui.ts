@@ -52,6 +52,7 @@ let latestProfile: ProfileEvaluation | null = null;
 let latestDecisionSummary: DecisionSummary | null = null;
 let lastAppliedProfileName: string | null = null;
 let lastDashboardError: string | null = null;
+let lastSampledAt = 0;
 
 async function applyProfilePolicy(profile: ProfileRule) {
   if (lastAppliedProfileName === profile.name) return;
@@ -115,6 +116,7 @@ async function sampleDashboard() {
     await applyProfilePolicy(latestProfile.activeProfile);
     await runWorkflows(latestContext);
     lastDashboardError = null;
+    lastSampledAt = Date.now();
   } catch (error) {
     lastDashboardError =
       error instanceof Error
@@ -125,14 +127,17 @@ async function sampleDashboard() {
 
 export function initializeDashboardAutomation() {
   if (timer) clearInterval(timer);
-  void sampleDashboard();
+  // Avoid spawning background PowerShell telemetry while paused or in dry-run idle mode.
+  // Data is sampled on-demand when the user opens Dash/PC or chats with context enabled.
   timer = setInterval(() => {
+    const safety = getSafetySettings();
+    if (safety.paused || safety.dryRun) return;
     void sampleDashboard();
-  }, 15_000);
+  }, 30_000);
 }
 
 export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
-  if (!latestContext || !latestProfile) {
+  if (!latestContext || !latestProfile || Date.now() - lastSampledAt > 12_000) {
     await sampleDashboard();
   }
 

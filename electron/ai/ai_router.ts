@@ -3,37 +3,61 @@ import { getVisionSettings, type VisionProvider } from "../visionSettings";
 import {
   ProviderError,
   type AiProvider,
+  type ChatProviderInput,
   type ChatProviderResult,
   type ProviderStatusCode,
   type ProviderTestResult,
+  type StreamCallback,
 } from "./base_provider";
 import { logAiEvent, providerLabel } from "./ai_logger";
 import { normalizeChatMessages } from "./prompt_builder";
 import { requestOpenAIProvider, testOpenAIProvider } from "./openai_provider";
 import { requestGeminiProvider, testGeminiProvider } from "./gemini_provider";
 import {
+  requestAnthropicProvider,
+  testAnthropicProvider,
+} from "./anthropic_provider";
+import {
   requestHuggingFaceProvider,
   testHuggingFaceProvider,
 } from "./huggingface_provider";
+import { requestOllamaProvider, testOllamaProvider } from "./ollama_provider";
+import {
+  buildLiveContextSummary,
+  executeAgentTool,
+  extractToolCall,
+  stripToolBlocks,
+  tryHandleLocalSlashCommand,
+  type ExecutedToolAction,
+} from "./agent_tools";
 
-const REQUEST_TIMEOUT_MS = 45_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
+const MAX_TOOL_STEPS = 2;
 
 export interface AiChatRequest {
   messages: unknown;
   mode?: VisionMode;
   focus?: string;
   requiresVision?: boolean;
+  disableContext?: boolean;
+  disableTools?: boolean;
 }
+
+export type AiStreamEvent =
+  | { type: "delta"; delta: string }
+  | { type: "tool"; action: ExecutedToolAction }
+  | { type: "status"; status: string };
 
 export type AiChatResponse =
   | {
       ok: true;
       message: string;
-      provider: AiProvider;
+      provider: AiProvider | "local";
       model: string;
       latencyMs: number;
       fallbackUsed: boolean;
+      toolActions?: ExecutedToolAction[];
     }
   | {
       ok: false;
@@ -42,49 +66,82 @@ export type AiChatResponse =
           | "missing_api_key"
           | "invalid_messages"
           | "request_failed"
+          | "aborted"
           | ProviderStatusCode;
         message: string;
       };
     };
 
-function withTimeout(ms: number) {
+function withTimeout(ms: number, externalSignal?: AbortSignal) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), ms);
-  return { controller, timeout };
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timeout);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    },
+  };
 }
 
-function providerHasKey(provider: AiProvider, settings = getVisionSettings()) {
+function providerIsConfigured(
+  provider: AiProvider,
+  settings = getVisionSettings(),
+) {
   if (provider === "openai") return Boolean(settings.openaiApiKey);
   if (provider === "gemini") return Boolean(settings.geminiApiKey);
-  return Boolean(settings.huggingFaceApiKey);
+  if (provider === "anthropic") return Boolean(settings.anthropicApiKey);
+  if (provider === "huggingface") return Boolean(settings.huggingFaceApiKey);
+  if (provider === "ollama") {
+    return settings.ollamaEnabled || settings.provider === "ollama";
+  }
+  return false;
 }
 
 function providerModel(provider: AiProvider, settings = getVisionSettings()) {
   if (provider === "openai") return settings.openaiModel;
   if (provider === "gemini") return settings.geminiModel;
+  if (provider === "anthropic") return settings.anthropicModel;
+  if (provider === "ollama") return settings.ollamaModel;
   return settings.huggingFaceModel;
 }
 
 function providerKey(provider: AiProvider, settings = getVisionSettings()) {
-  if (provider === "openai") return settings.openaiApiKey;
-  if (provider === "gemini") return settings.geminiApiKey;
-  return settings.huggingFaceApiKey;
+  if (provider === "openai") return settings.openaiApiKey ?? "";
+  if (provider === "gemini") return settings.geminiApiKey ?? "";
+  if (provider === "anthropic") return settings.anthropicApiKey ?? "";
+  if (provider === "huggingface") return settings.huggingFaceApiKey ?? "";
+  return "ollama-local";
 }
 
 function providerOrder(input: {
   selected: VisionProvider;
   mode: VisionMode;
   requiresVision?: boolean;
-}) {
+}): AiProvider[] {
   if (input.selected !== "auto") return [input.selected];
 
-  if (input.requiresVision) return ["openai", "gemini", "huggingface"] as AiProvider[];
-  if (input.mode === "coding") return ["openai", "huggingface", "gemini"] as AiProvider[];
-  if (input.mode === "design") return ["gemini", "openai", "huggingface"] as AiProvider[];
-  return ["openai", "gemini", "huggingface"] as AiProvider[];
+  if (input.requiresVision) {
+    return ["openai", "gemini", "anthropic", "ollama"];
+  }
+  if (input.mode === "coding") {
+    return ["anthropic", "openai", "gemini", "huggingface", "ollama"];
+  }
+  if (input.mode === "design") {
+    return ["gemini", "anthropic", "openai", "ollama", "huggingface"];
+  }
+  return ["openai", "gemini", "anthropic", "ollama", "huggingface"];
 }
 
-function mapError(error: unknown) {
+function mapError(error: unknown, externalAborted?: boolean) {
+  if (externalAborted) {
+    return new ProviderError("request_failed", "Generasi dihentikan oleh pengguna.");
+  }
   if (error instanceof ProviderError) return error;
   if (error instanceof Error && error.name === "AbortError") {
     return new ProviderError("timeout", "Timeout");
@@ -97,23 +154,94 @@ function mapError(error: unknown) {
 
 async function runProvider(
   provider: AiProvider,
-  input: {
-    apiKey: string;
-    model: string;
-    messages: Array<{ role: "user" | "assistant"; content: string }>;
-    mode: VisionMode;
-    focus?: string;
-    signal: AbortSignal;
-  },
+  input: ChatProviderInput,
+  onDelta?: StreamCallback,
+): Promise<ChatProviderResult> {
+  if (provider === "openai") return requestOpenAIProvider(input, onDelta);
+  if (provider === "gemini") return requestGeminiProvider(input, onDelta);
+  if (provider === "anthropic") return requestAnthropicProvider(input, onDelta);
+  if (provider === "ollama") return requestOllamaProvider(input, onDelta);
+  return requestHuggingFaceProvider(input, onDelta);
+}
+
+/**
+ * Buffers only the initial prefix when tools are enabled so `<omni_tool>` calls
+ * don't flash raw XML to the chat UI, while normal replies stream immediately.
+ */
+function createToolSafeStreamer(
+  enableTools: boolean,
+  onEvent?: (event: AiStreamEvent) => void,
 ) {
-  if (provider === "openai") return requestOpenAIProvider(input);
-  if (provider === "gemini") return requestGeminiProvider(input);
-  return requestHuggingFaceProvider(input);
+  if (!onEvent) {
+    return {
+      onDelta: undefined as StreamCallback | undefined,
+      flush: () => {},
+    };
+  }
+
+  if (!enableTools) {
+    return {
+      onDelta: (delta: string) => onEvent({ type: "delta", delta }),
+      flush: () => {},
+    };
+  }
+
+  let decided = false;
+  let suppress = false;
+  let pending = "";
+  const TARGET = "<omni_tool>";
+
+  const onDelta: StreamCallback = (delta) => {
+    if (decided) {
+      if (!suppress) onEvent({ type: "delta", delta });
+      return;
+    }
+
+    pending += delta;
+    const trimmed = pending.trimStart();
+
+    if (trimmed.length === 0) return;
+
+    // Still potentially matching "<omni_tool>" prefix?
+    if (
+      trimmed.length < TARGET.length &&
+      TARGET.startsWith(trimmed.toLowerCase())
+    ) {
+      return;
+    }
+
+    decided = true;
+    if (trimmed.toLowerCase().startsWith(TARGET)) {
+      suppress = true;
+    } else {
+      suppress = false;
+      onEvent({ type: "delta", delta: pending });
+      pending = "";
+    }
+  };
+
+  const flush = () => {
+    if (!decided && pending) {
+      const trimmed = pending.trimStart();
+      if (!trimmed.toLowerCase().startsWith(TARGET)) {
+        onEvent({ type: "delta", delta: pending });
+      }
+      pending = "";
+      decided = true;
+    }
+  };
+
+  return { onDelta, flush };
 }
 
 export async function requestAiChat(
   request: AiChatRequest,
+  options?: {
+    onEvent?: (event: AiStreamEvent) => void;
+    signal?: AbortSignal;
+  },
 ): Promise<AiChatResponse> {
+  const startedAll = Date.now();
   const messages = normalizeChatMessages(request.messages);
   const mode = request.mode ?? "general";
 
@@ -127,12 +255,33 @@ export async function requestAiChat(
     };
   }
 
+  // 1. Check instant local slash commands (/status, /ram, /remember, /notes, /clipboard, /screen, /help)
+  const latestUserText = messages[messages.length - 1].content;
+  const slashResult = await tryHandleLocalSlashCommand(latestUserText);
+  if (slashResult.handled && slashResult.message) {
+    if (slashResult.toolActions) {
+      for (const action of slashResult.toolActions) {
+        options?.onEvent?.({ type: "tool", action });
+      }
+    }
+    options?.onEvent?.({ type: "delta", delta: slashResult.message });
+    return {
+      ok: true,
+      message: slashResult.message,
+      provider: "local",
+      model: "omni-local",
+      latencyMs: Date.now() - startedAll,
+      fallbackUsed: false,
+      toolActions: slashResult.toolActions,
+    };
+  }
+
   const settings = getVisionSettings();
   const candidates = providerOrder({
     selected: settings.provider,
     mode,
     requiresVision: request.requiresVision,
-  }).filter((provider) => providerHasKey(provider, settings));
+  }).filter((provider) => providerIsConfigured(provider, settings));
 
   logAiEvent("chat_request", {
     provider: settings.provider,
@@ -146,36 +295,100 @@ export async function requestAiChat(
       ok: false,
       error: {
         code: "missing_api_key",
-        message: "AI Offline - Provider belum dikonfigurasi.",
+        message:
+          "AI Offline - Provider belum dikonfigurasi. Buka tombol **AI** untuk menambahkan OpenAI, Gemini, Claude, HuggingFace, atau aktifkan **Ollama Lokal**. (Tips: ketik `/status` atau `/help` untuk perintah lokal offline!)",
       },
     };
   }
 
+  // 2. Build live desktop context & persistent user notes if enabled
+  let liveContextSummary: string | undefined;
+  let memoryNotes: string[] | undefined;
+  if (settings.contextAwareChat && !request.disableContext) {
+    const ctx = await buildLiveContextSummary();
+    liveContextSummary = ctx.contextSummary;
+    memoryNotes = ctx.memoryNotes;
+  }
+
+  const toolsAllowed = Boolean(settings.agenticToolsEnabled && !request.disableTools);
   let lastError: ProviderError | null = null;
 
   for (const [index, provider] of candidates.entries()) {
     const apiKey = providerKey(provider, settings);
-    if (!apiKey) continue;
+    if (!apiKey && provider !== "ollama") continue;
 
-    const { controller, timeout } = withTimeout(REQUEST_TIMEOUT_MS);
+    const model = providerModel(provider, settings);
+    const { controller, cleanup } = withTimeout(REQUEST_TIMEOUT_MS, options?.signal);
+
     try {
-      logAiEvent("provider_selected", {
-        provider,
-        model: providerModel(provider, settings),
-      });
-      const result = (await runProvider(provider, {
-        apiKey,
-        model: providerModel(provider, settings),
-        messages,
-        mode,
-        focus: request.focus,
-        signal: controller.signal,
-      })) as ChatProviderResult;
+      logAiEvent("provider_selected", { provider, model });
+
+      const conversation = [...messages];
+      const executedTools: ExecutedToolAction[] = [];
+      let finalResult: ChatProviderResult | null = null;
+
+      for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
+        const allowToolThisTurn = toolsAllowed && step < MAX_TOOL_STEPS;
+        const streamer = createToolSafeStreamer(
+          allowToolThisTurn,
+          options?.onEvent,
+        );
+
+        const result = await runProvider(
+          provider,
+          {
+            apiKey,
+            model,
+            baseUrl: provider === "ollama" ? settings.ollamaBaseUrl : undefined,
+            messages: conversation,
+            mode,
+            focus: request.focus,
+            liveContextSummary,
+            memoryNotes,
+            enableTools: allowToolThisTurn,
+            signal: controller.signal,
+          },
+          streamer.onDelta,
+        );
+
+        streamer.flush();
+
+        const toolCall = allowToolThisTurn ? extractToolCall(result.message) : null;
+        if (!toolCall) {
+          finalResult = {
+            ...result,
+            message: stripToolBlocks(result.message) || result.message,
+          };
+          break;
+        }
+
+        options?.onEvent?.({
+          type: "status",
+          status: `Menjalankan ${toolCall.name}...`,
+        });
+
+        const toolOutcome = await executeAgentTool(toolCall);
+        executedTools.push(toolOutcome.action);
+        options?.onEvent?.({ type: "tool", action: toolOutcome.action });
+
+        conversation.push({
+          role: "assistant",
+          content: result.message,
+        });
+        conversation.push({
+          role: "user",
+          content: `[HASIL TOOL ${toolCall.name}]\n${toolOutcome.outputForModel}\n\nSekarang berikan jawaban akhir yang ramah, jelas, dan akurat dalam Bahasa Indonesia berdasarkan hasil tool di atas. Jangan panggil tool lagi kecuali benar-benar diperlukan.`,
+        });
+      }
+
+      if (!finalResult) {
+        throw new ProviderError("request_failed", "AI tidak menghasilkan jawaban akhir.");
+      }
 
       if (index > 0) {
         logAiEvent("fallback_used", {
           provider,
-          model: result.model,
+          model: finalResult.model,
           previousError: lastError?.status,
         });
       }
@@ -184,23 +397,33 @@ export async function requestAiChat(
         ok: true,
         message:
           index > 0
-            ? `[Fallback: ${providerLabel(provider)}]\n${result.message}`
-            : result.message,
+            ? `[Fallback: ${providerLabel(provider)}]\n${finalResult.message}`
+            : finalResult.message,
         provider,
-        model: result.model,
-        latencyMs: result.latencyMs,
+        model: finalResult.model,
+        latencyMs: Date.now() - startedAll,
         fallbackUsed: index > 0,
+        toolActions: executedTools.length > 0 ? executedTools : undefined,
       };
     } catch (error) {
-      lastError = mapError(error);
+      if (options?.signal?.aborted) {
+        return {
+          ok: false,
+          error: {
+            code: "aborted",
+            message: "Generasi dihentikan.",
+          },
+        };
+      }
+      lastError = mapError(error, false);
       logAiEvent("api_error", {
         provider,
-        model: providerModel(provider, settings),
+        model,
         status: lastError.status,
         message: lastError.message,
       });
     } finally {
-      clearTimeout(timeout);
+      cleanup();
     }
   }
 
@@ -221,7 +444,7 @@ export async function testProvider(
   const model = providerModel(provider, settings);
   const startedAt = Date.now();
 
-  if (!apiKey) {
+  if (!apiKey && provider !== "ollama") {
     return {
       provider,
       ok: false,
@@ -232,13 +455,21 @@ export async function testProvider(
     };
   }
 
-  const { controller, timeout } = withTimeout(TEST_TIMEOUT_MS);
+  const { controller, cleanup } = withTimeout(TEST_TIMEOUT_MS);
 
   try {
     if (provider === "openai") {
       await testOpenAIProvider({ apiKey, model, signal: controller.signal });
     } else if (provider === "gemini") {
       await testGeminiProvider({ apiKey, model, signal: controller.signal });
+    } else if (provider === "anthropic") {
+      await testAnthropicProvider({ apiKey, model, signal: controller.signal });
+    } else if (provider === "ollama") {
+      await testOllamaProvider({
+        baseUrl: settings.ollamaBaseUrl,
+        model,
+        signal: controller.signal,
+      });
     } else {
       await testHuggingFaceProvider({
         apiKey,
@@ -277,6 +508,6 @@ export async function testProvider(
       testedAt: new Date().toISOString(),
     };
   } finally {
-    clearTimeout(timeout);
+    cleanup();
   }
 }

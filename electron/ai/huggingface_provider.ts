@@ -4,6 +4,7 @@ import {
   ProviderError,
   type ChatProviderInput,
   type ChatProviderResult,
+  type StreamCallback,
 } from "./base_provider";
 import { buildSystemPrompt } from "./prompt_builder";
 
@@ -11,8 +12,22 @@ const HF_CHAT_URL = "https://router.huggingface.co/v1/chat/completions";
 
 export async function requestHuggingFaceProvider(
   input: ChatProviderInput,
+  onDelta?: StreamCallback,
 ): Promise<ChatProviderResult> {
   const startedAt = Date.now();
+  const stream = Boolean(onDelta);
+  const systemPrompt =
+    input.systemPromptOverride ??
+    buildSystemPrompt({
+      mode: input.mode,
+      focus: input.focus,
+      provider: "huggingface",
+      model: input.model,
+      liveContextSummary: input.liveContextSummary,
+      memoryNotes: input.memoryNotes,
+      enableTools: input.enableTools,
+    });
+
   const response = await fetch(HF_CHAT_URL, {
     method: "POST",
     headers: {
@@ -22,27 +37,18 @@ export async function requestHuggingFaceProvider(
     body: JSON.stringify({
       model: input.model,
       messages: [
-        {
-          role: "system",
-          content: buildSystemPrompt({
-            mode: input.mode,
-            focus: input.focus,
-            provider: "huggingface",
-            model: input.model,
-          }),
-        },
+        { role: "system", content: systemPrompt },
         ...input.messages,
       ],
-      max_tokens: 900,
+      max_tokens: 2048,
       temperature: 0.3,
+      stream,
     }),
     signal: input.signal,
   });
-  const payload = (await response.json().catch(() => undefined)) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
 
   if (!response.ok) {
+    const payload = (await response.json().catch(() => undefined)) as unknown;
     const detail = getErrorDetail(payload);
     throw classifyHttpError(
       response.status,
@@ -52,7 +58,61 @@ export async function requestHuggingFaceProvider(
     );
   }
 
-  const message = payload.choices?.[0]?.message?.content?.trim();
+  if (stream && response.body && onDelta) {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let fullText = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+          };
+          const delta = parsed.choices?.[0]?.delta?.content;
+          if (typeof delta === "string" && delta) {
+            fullText += delta;
+            onDelta(delta);
+          }
+        } catch {
+          // Ignore malformed chunk
+        }
+      }
+    }
+
+    const trimmed = fullText.trim();
+    if (!trimmed) {
+      throw new ProviderError(
+        "request_failed",
+        "HuggingFace tidak mengembalikan jawaban teks.",
+      );
+    }
+
+    return {
+      provider: "huggingface",
+      model: input.model,
+      message: trimmed,
+      latencyMs: Date.now() - startedAt,
+    };
+  }
+
+  const payload = (await response.json().catch(() => undefined)) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+
+  const message = payload?.choices?.[0]?.message?.content?.trim();
   if (!message) {
     throw new ProviderError(
       "request_failed",
@@ -79,5 +139,6 @@ export async function testHuggingFaceProvider(input: {
     mode: "general",
     messages: [{ role: "user", content: "Reply with OK." }],
     signal: input.signal,
+    enableTools: false,
   });
 }

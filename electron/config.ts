@@ -21,12 +21,13 @@ export function writeJsonFile(filePath: string, value: unknown) {
 
 export function readBundledConfig<T>(fileName: string, fallback: T): T {
   const candidates = [
+    path.join(process.resourcesPath ?? "", "config", fileName),
     path.join(app.getAppPath(), "config", fileName),
     path.join(process.cwd(), "config", fileName),
   ];
 
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
+    if (candidate && fs.existsSync(candidate)) {
       return readJsonFile(candidate, fallback);
     }
   }

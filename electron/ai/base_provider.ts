@@ -20,12 +20,19 @@ export interface ProviderTestResult {
   testedAt: string;
 }
 
+export type StreamCallback = (delta: string) => void;
+
 export interface ChatProviderInput {
   apiKey: string;
   model: string;
+  baseUrl?: string;
   messages: Array<{ role: "user" | "assistant"; content: string }>;
   mode: VisionMode;
   focus?: string;
+  liveContextSummary?: string;
+  memoryNotes?: string[];
+  enableTools?: boolean;
+  systemPromptOverride?: string;
   signal: AbortSignal;
 }
 
@@ -69,6 +76,9 @@ export function getErrorDetail(payload: unknown) {
     typeof payload.error.message === "string"
   ) {
     return payload.error.message;
+  }
+  if ("error" in payload && typeof payload.error === "string") {
+    return payload.error;
   }
   return undefined;
 }

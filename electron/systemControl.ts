@@ -426,7 +426,7 @@ export async function setBatteryMode(mode: BatteryMode) {
 let cachedSystemStatus: SystemStatus | null = null;
 let lastSystemStatusReadAt = 0;
 let pendingSystemStatusRead: Promise<SystemStatus> | null = null;
-const SYSTEM_STATUS_CACHE_TTL_MS = 6_000;
+const SYSTEM_STATUS_CACHE_TTL_MS = 10_000;
 
 export async function getSystemStatus(
   recordSamsungSample = false,
@@ -439,7 +439,7 @@ export async function getSystemStatus(
   ) {
     return cachedSystemStatus;
   }
-  if (!recordSamsungSample && pendingSystemStatusRead) {
+  if (pendingSystemStatusRead) {
     return pendingSystemStatusRead;
   }
 
@@ -521,9 +521,7 @@ export async function getSystemStatus(
     }
   })();
 
-  if (!recordSamsungSample) {
-    pendingSystemStatusRead = task;
-  }
+  pendingSystemStatusRead = task;
   return task;
 }
 
@@ -534,6 +532,22 @@ async function runAutomationCycle() {
     !automationSettings.samsungAutomationEnabled &&
     !automationSettings.samsungPerformanceNotificationsEnabled
   ) {
+    return;
+  }
+
+  // Zero-cost OS memory check before spawning any PowerShell hardware telemetry
+  const totalMemory = os.totalmem();
+  const freeMemory = os.freemem();
+  const quickMemPercent = Math.round(
+    ((totalMemory - freeMemory) / totalMemory) * 100,
+  );
+  const needsHeavyTelemetry =
+    automationSettings.enabled ||
+    automationSettings.samsungAutomationEnabled ||
+    (automationSettings.memoryCleanupEnabled &&
+      quickMemPercent >= automationSettings.memoryWarningPercent);
+
+  if (!needsHeavyTelemetry) {
     return;
   }
 

@@ -19,10 +19,11 @@ function getPort() {
 
 function getStaticRoot() {
   const candidates = [
+    path.join(process.resourcesPath ?? "", "office-addin", "src"),
     path.join(process.cwd(), "office-addin", "src"),
     path.join(app.getAppPath(), "office-addin", "src"),
   ];
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0];
+  return candidates.find((candidate) => candidate && fs.existsSync(candidate)) ?? candidates[1];
 }
 
 function sendJson(
@@ -218,6 +219,10 @@ export function initializeLocalApiServer() {
         });
       }
     })();
+  });
+
+  server.on("error", (err: NodeJS.ErrnoException) => {
+    console.warn(`[omni-local-api] server error (${err.code ?? "unknown"}): ${err.message}`);
   });
 
   server.listen(getPort(), "127.0.0.1", () => {
