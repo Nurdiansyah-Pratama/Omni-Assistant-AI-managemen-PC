@@ -33,6 +33,7 @@ import {
 import {
   createScheduledTask,
   formatRemainingTime,
+  isDirectNaturalTaskCommand,
   parseNaturalTaskInstruction,
 } from "../task_scheduler";
 
@@ -279,6 +280,45 @@ export async function requestAiChat(
       fallbackUsed: false,
       toolActions: slashResult.toolActions,
     };
+  }
+
+  // 1b. Handle direct unambiguous local PC scheduling commands deterministically
+  // (e.g. "Kalau baterai 100%, biarkan dulu 1 jam lalu ganti ke balanced mode")
+  // so they work in <5ms even if an external cloud AI model is slow, offline, or out of quota.
+  if (isDirectNaturalTaskCommand(latestUserText)) {
+    const parsedDirectTask = parseNaturalTaskInstruction(latestUserText);
+    if (parsedDirectTask) {
+      const created = createScheduledTask(parsedDirectTask);
+      const rem =
+        created.status === "waiting_delay"
+          ? ` (${formatRemainingTime(created.executeAt)})`
+          : "";
+      const action: ExecutedToolAction = {
+        tool: "create_scheduled_task",
+        summary: `Jadwal aktif: ${created.title}`,
+        ok: true,
+      };
+      const reply = [
+        `Siap! Perintah otomatis sudah saya aktifkan:`,
+        `- **Aturan:** ${created.title}`,
+        `- **Status:** ${created.status === "waiting_delay" ? `Menunggu countdown${rem}` : "Memantau kondisi secara real-time"}`,
+        `- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}`,
+        `- **ID:** \`${created.id}\``,
+        "",
+        `_Ketik \`/tasks\` untuk melihat sisa waktu, atau \`/cancel ${created.id}\` untuk membatalkan. Untuk perubahan mode baterai/kipas ASUS otomatis, pastikan Omni berjalan sebagai Administrator._`,
+      ].join("\n");
+      options?.onEvent?.({ type: "tool", action });
+      options?.onEvent?.({ type: "delta", delta: reply });
+      return {
+        ok: true,
+        message: reply,
+        provider: "local",
+        model: "omni-scheduler",
+        latencyMs: Date.now() - startedAll,
+        fallbackUsed: false,
+        toolActions: [action],
+      };
+    }
   }
 
   const settings = getVisionSettings();

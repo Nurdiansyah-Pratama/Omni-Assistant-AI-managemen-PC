@@ -478,13 +478,6 @@ export async function evaluateTasks() {
               continue;
             }
             if (batteryPct >= th) {
-              // Skip redundant switch if already in target battery mode
-              if (
-                task.actionType === "set_battery_mode" &&
-                task.actionArgs.mode === currentBatteryMode
-              ) {
-                continue;
-              }
               await triggerTaskCondition(task, `Baterai mencapai ${batteryPct}%`);
             }
           } else if (task.triggerType === "battery_lte") {
@@ -581,6 +574,21 @@ export function formatRemainingTime(executeAt: string | null) {
   const hrs = Math.floor(totalMin / 60);
   const mins = totalMin % 60;
   return mins > 0 ? `${hrs} jam ${mins} menit lagi` : `${hrs} jam lagi`;
+}
+
+export function isDirectNaturalTaskCommand(rawText: string): boolean {
+  const text = rawText.trim().toLowerCase();
+  if (!text) return false;
+  // Do not hijack informational questions like "apa bedanya balanced mode?"
+  if (
+    text.endsWith("?") ||
+    /^(apa|apakah|kenapa|mengapa|bagaimana|gimana|jelaskan|bedanya|bolehkah|bisakah)\b/.test(
+      text,
+    )
+  ) {
+    return false;
+  }
+  return parseNaturalTaskInstruction(rawText) !== null;
 }
 
 /**

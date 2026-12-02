@@ -101,6 +101,8 @@ let lastAction = "Belum ada aksi otomatis.";
 let lastError = "";
 let lastFanChangeAt = 0;
 let lastMemoryCleanupAt = 0;
+let lastAppliedBatteryMode: BatteryMode | null = null;
+let lastAppliedFanMode: FanMode | null = null;
 
 const MEMORY_CLEANUP_COOLDOWN_MS = 10 * 60 * 1000;
 
@@ -363,6 +365,7 @@ async function readTopMemoryProcesses() {
 }
 
 function getFanMode(): FanMode {
+  if (lastAppliedFanMode) return lastAppliedFanMode;
   return readAsusValue("FanProfile") === 2
     ? "performance"
     : "standard";
@@ -411,6 +414,7 @@ export async function readBatteryPercent(force = false): Promise<number | null> 
 }
 
 export function getBatteryMode(): BatteryMode {
+  if (lastAppliedBatteryMode) return lastAppliedBatteryMode;
   const value = readAsusValue("BatteryHealthCharging");
   if (value === 60) return "lifespan";
   if (value === 80) return "balanced";
@@ -451,6 +455,7 @@ async function setAsusDevice(deviceId: number, value: number) {
 export async function setFanMode(mode: FanMode) {
   const value = mode === "performance" ? 2 : 0;
   await setAsusDevice(ASUS_DEVICE.thermalPolicyVivo, value);
+  lastAppliedFanMode = mode;
   lastFanChangeAt = Date.now();
   lastAction =
     mode === "performance"
@@ -462,6 +467,7 @@ export async function setFanMode(mode: FanMode) {
 export async function setBatteryMode(mode: BatteryMode) {
   const value = mode === "lifespan" ? 60 : mode === "balanced" ? 80 : 100;
   await setAsusDevice(ASUS_DEVICE.batteryLimit, value);
+  lastAppliedBatteryMode = mode;
   lastAction = `Battery Health Charging diubah ke ${value}%.`;
   lastError = "";
 }
