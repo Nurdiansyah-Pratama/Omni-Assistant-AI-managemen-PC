@@ -6,7 +6,7 @@ import {
   getMemoryInsights,
   getUserNotes,
 } from "../memory_manager";
-import { checkAction, markActionResult } from "../safety_guard";
+import { getSafetySettings, markActionResult } from "../safety_guard";
 import {
   freeUpMemory,
   getSystemStatus,
@@ -15,6 +15,15 @@ import {
   type BatteryMode,
   type FanMode,
 } from "../systemControl";
+import {
+  createScheduledTask,
+  deleteScheduledTask,
+  formatRemainingTime,
+  listScheduledTasks,
+  parseNaturalTaskInstruction,
+  type TaskActionType,
+  type TaskTriggerType,
+} from "../task_scheduler";
 import { analyzeScreenshot, type VisionMode } from "../vision";
 import { getVisionSettings } from "../visionSettings";
 import { logAiEvent } from "./ai_logger";
@@ -35,6 +44,32 @@ function redactSensitiveText(text: string) {
     /(password|passwd|token|api[_ -]?key|secret|bearer)\s*[:=]\s*\S+/gi,
     "$1: [REDACTED]",
   );
+}
+
+function formatTaskListMarkdown() {
+  const all = listScheduledTasks();
+  if (all.length === 0) {
+    return "Belum ada perintah otomatis atau jadwal aktif. Contoh: ketik `/auto kalau baterai 100% biarkan 1 jam lalu pindah ke balanced mode`.";
+  }
+
+  return all
+    .map((t, idx) => {
+      const rem =
+        t.status === "waiting_delay" ? formatRemainingTime(t.executeAt) : null;
+      const badge =
+        t.status === "watching"
+          ? "Memantau"
+          : t.status === "waiting_delay"
+            ? `Countdown (${rem ?? "sebentar lagi"})`
+            : t.status === "completed"
+              ? "Selesai"
+              : t.status === "failed"
+                ? "Gagal"
+                : "Pause";
+      const repeatLabel = t.repeat ? " · Berulang" : " · Sekali";
+      return `${idx + 1}. **${t.title}** — _${badge}${repeatLabel}_ (\`${t.id}\`)${t.lastResult ? `\n   _${t.lastResult}_` : ""}`;
+    })
+    .join("\n");
 }
 
 export async function buildLiveContextSummary(): Promise<{
@@ -83,8 +118,10 @@ export async function buildLiveContextSummary(): Promise<{
           status.gpuLoadPercent !== null ? `${status.gpuLoadPercent}%` : "aktif";
         lines.push(`GPU: ${status.gpuName} (${gpuDetail})`);
       }
+      const batPct =
+        status.batteryPercent !== null ? `${status.batteryPercent}% · ` : "";
       lines.push(
-        `Daya: ${status.onBattery ? "Baterai" : "Adaptor AC"} | Fan: ${status.fanMode} | Battery mode: ${status.batteryMode}`,
+        `Baterai: ${batPct}${status.onBattery ? "Pakai Baterai" : "Adaptor AC"} | Mode cas: ${status.batteryMode} | Fan: ${status.fanMode}`,
       );
       if (status.topMemoryProcesses.length > 0) {
         const top = status.topMemoryProcesses
@@ -93,6 +130,18 @@ export async function buildLiveContextSummary(): Promise<{
           .join(", ");
         lines.push(`Proses RAM terbesar: ${top}`);
       }
+    }
+
+    const activeTasks = listScheduledTasks().filter(
+      (t) => t.enabled && (t.status === "watching" || t.status === "waiting_delay"),
+    );
+    if (activeTasks.length > 0) {
+      lines.push(
+        `Perintah otomatis aktif (${activeTasks.length}): ${activeTasks
+          .slice(0, 3)
+          .map((t) => t.title)
+          .join("; ")}`,
+      );
     }
 
     return {
@@ -146,13 +195,17 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
           .slice(0, 5)
           .map((p) => `${p.name}: ${p.memoryMb} MB`)
           .join(", ");
+        const batText =
+          status.batteryPercent !== null
+            ? `${status.batteryPercent}% (${status.onBattery ? "Baterai" : "Adaptor AC"}), mode ${status.batteryMode}`
+            : `${status.onBattery ? "Baterai" : "Adaptor AC"}, mode ${status.batteryMode}`;
         const report = [
           `CPU Temp: ${status.temperatureCelsius !== null ? `${status.temperatureCelsius} C (${status.temperatureSource})` : "tidak terbaca"}`,
           `CPU Load: ${status.cpuLoadPercent !== null ? `${status.cpuLoadPercent}%` : "tidak terbaca"}`,
           `GPU: ${status.gpuName ?? "tidak terdeteksi"} (load: ${status.gpuLoadPercent ?? "?"}%, temp: ${status.gpuTemperatureCelsius ?? "tidak diekspos"})`,
           `RAM: ${status.memoryUsedPercent}% terpakai (tersedia ${status.memoryAvailableMb} MB)`,
           `Fan: ${status.fanMode} (${status.fanRpm ? `${status.fanRpm} RPM` : status.fanSource})`,
-          `Battery: ${status.onBattery ? "Baterai" : "Adaptor AC"}, mode ${status.batteryMode}`,
+          `Baterai: ${batText}`,
           `SSD Samsung: ${status.samsungMagician.driveName ?? "tidak terdeteksi"}, mode ${status.samsungMagician.currentMode ?? "tidak diketahui"}`,
           `Top RAM: ${top || "tidak tersedia"}`,
         ].join("\n");
@@ -160,7 +213,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
         return {
           action: {
             tool,
-            summary: `Membaca status PC (RAM ${status.memoryUsedPercent}%, CPU ${status.temperatureCelsius ?? "-"} C)`,
+            summary: `Membaca status PC (Baterai ${status.batteryPercent ?? "-"}%, RAM ${status.memoryUsedPercent}%)`,
             ok: true,
           },
           outputForModel: report,
@@ -168,19 +221,14 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
       }
 
       case "free_memory_safe": {
-        const safety = checkAction({
-          action: "agent:freeMemorySafe",
-          risk: "medium",
-          cooldownSeconds: 30,
-        });
-        if (safety.status !== "allowed") {
+        if (getSafetySettings().paused) {
           return {
             action: {
               tool,
-              summary: `Cleanup RAM dilewati: ${safety.reason}`,
+              summary: "Cleanup RAM dilewati karena automation sedang Pause",
               ok: false,
             },
-            outputForModel: `Aksi free_memory_safe tidak dijalankan karena safety guard: ${safety.reason}. Informasikan ke user bahwa Dry-run/Pause di tab Dash mungkin masih aktif.`,
+            outputForModel: "Automation sedang di-pause di Dashboard. Minta user menonaktifkan Pause jika ingin menjalankan cleanup.",
           };
         }
         const res = await freeUpMemory();
@@ -199,19 +247,14 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
       case "set_fan_mode": {
         const rawMode = String(call.args.mode ?? "").toLowerCase();
         const mode: FanMode = rawMode === "performance" ? "performance" : "standard";
-        const safety = checkAction({
-          action: `agent:setFanMode:${mode}`,
-          risk: "low",
-          cooldownSeconds: 20,
-        });
-        if (safety.status !== "allowed") {
+        if (getSafetySettings().paused) {
           return {
             action: {
               tool,
-              summary: `Ubah fan ke ${mode} dilewati: ${safety.reason}`,
+              summary: "Ubah fan dilewati karena automation sedang Pause",
               ok: false,
             },
-            outputForModel: `Perubahan fan ditahan oleh safety guard (${safety.reason}). Beri tahu user agar mematikan Dry-run di Dash jika ingin Omni mengubah hardware langsung.`,
+            outputForModel: "Automation sedang Pause di Dashboard.",
           };
         }
         await setFanMode(mode);
@@ -223,7 +266,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             summary: `Mode kipas diubah ke ${mode}`,
             ok: true,
           },
-          outputForModel: `Mode kipas berhasil diminta berubah ke ${mode}.`,
+          outputForModel: `Mode kipas berhasil diubah ke ${mode}.`,
         };
       }
 
@@ -231,30 +274,127 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
         const rawMode = String(call.args.mode ?? "").toLowerCase();
         const mode: BatteryMode =
           rawMode === "full" || rawMode === "lifespan" ? rawMode : "balanced";
-        const safety = checkAction({
-          action: `agent:setBatteryMode:${mode}`,
-          risk: "low",
-          cooldownSeconds: 20,
-        });
-        if (safety.status !== "allowed") {
+        if (getSafetySettings().paused) {
           return {
             action: {
               tool,
-              summary: `Ubah battery mode ke ${mode} dilewati: ${safety.reason}`,
+              summary: "Ubah battery mode dilewati karena automation sedang Pause",
               ok: false,
             },
-            outputForModel: `Perubahan battery mode ditahan oleh safety guard (${safety.reason}).`,
+            outputForModel: "Automation sedang Pause di Dashboard.",
           };
         }
         await setBatteryMode(mode);
         markActionResult(`agent:setBatteryMode:${mode}`, "success", `Battery mode -> ${mode}`);
+        addDecision(`Agent chat mengubah baterai ke ${mode}`);
         return {
           action: {
             tool,
             summary: `Battery Health Charging diubah ke ${mode}`,
             ok: true,
           },
-          outputForModel: `Battery mode diubah ke ${mode}.`,
+          outputForModel: `Battery Health Charging berhasil diubah ke mode ${mode}.`,
+        };
+      }
+
+      case "create_scheduled_task": {
+        const validTriggers: TaskTriggerType[] = [
+          "battery_gte",
+          "battery_lte",
+          "ram_gte",
+          "cpu_temp_gte",
+          "power_plugged",
+          "power_unplugged",
+          "timer",
+        ];
+        const validActions: TaskActionType[] = [
+          "set_battery_mode",
+          "set_fan_mode",
+          "set_samsung_mode",
+          "free_memory_safe",
+          "set_profile",
+          "notify",
+        ];
+
+        const triggerType = validTriggers.includes(
+          call.args.triggerType as TaskTriggerType,
+        )
+          ? (call.args.triggerType as TaskTriggerType)
+          : "timer";
+        const actionType = validActions.includes(
+          call.args.actionType as TaskActionType,
+        )
+          ? (call.args.actionType as TaskActionType)
+          : "notify";
+
+        const created = createScheduledTask({
+          title: typeof call.args.title === "string" ? call.args.title : undefined,
+          triggerType,
+          threshold:
+            typeof call.args.threshold === "number"
+              ? call.args.threshold
+              : Number.isFinite(Number(call.args.threshold))
+                ? Number(call.args.threshold)
+                : undefined,
+          delayMinutes:
+            typeof call.args.delayMinutes === "number"
+              ? call.args.delayMinutes
+              : Number.isFinite(Number(call.args.delayMinutes))
+                ? Number(call.args.delayMinutes)
+                : 0,
+          actionType,
+          actionArgs:
+            call.args.actionArgs &&
+            typeof call.args.actionArgs === "object" &&
+            !Array.isArray(call.args.actionArgs)
+              ? (call.args.actionArgs as Record<string, unknown>)
+              : {},
+          repeat: Boolean(call.args.repeat),
+        });
+
+        const rem =
+          created.status === "waiting_delay"
+            ? ` (eksekusi ${formatRemainingTime(created.executeAt)})`
+            : "";
+
+        return {
+          action: {
+            tool,
+            summary: `Jadwal aktif: ${created.title}`,
+            ok: true,
+          },
+          outputForModel: `Perintah otomatis berhasil dibuat dan aktif!\nID: ${created.id}\nAturan: ${created.title}\nStatus: ${created.status}${rem}\nBerulang: ${created.repeat ? "Ya" : "Sekali jalan"}.\nCatatan penting: jika aksi mengubah mode baterai/kipas ASUS, pastikan Omni berjalan sebagai Administrator agar ASUS WMI tidak menolak perubahan.`,
+        };
+      }
+
+      case "list_scheduled_tasks": {
+        const all = listScheduledTasks();
+        return {
+          action: {
+            tool,
+            summary: `Memuat ${all.length} perintah otomatis`,
+            ok: true,
+          },
+          outputForModel: formatTaskListMarkdown(),
+        };
+      }
+
+      case "delete_scheduled_task": {
+        const key = String(call.args.id ?? "all");
+        const res = deleteScheduledTask(key);
+        return {
+          action: {
+            tool,
+            summary:
+              res.removed > 0
+                ? `Menghapus ${res.removed} perintah otomatis`
+                : "Tidak ada perintah yang cocok",
+            ok: res.removed > 0,
+          },
+          outputForModel:
+            res.removed > 0
+              ? `Berhasil menghapus ${res.removed} perintah otomatis. Tersisa ${res.remaining.length} tugas.`
+              : `Tidak ditemukan tugas dengan ID/kata kunci "${key}".`,
         };
       }
 
@@ -412,8 +552,8 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
 }
 
 /**
- * Instant offline-capable slash commands so core desktop utilities work even
- * without an API key or with zero token latency.
+ * Instant offline-capable slash commands so core desktop utilities & task rules
+ * work even without an API key or with zero token latency.
  */
 export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
   handled: boolean;
@@ -432,7 +572,10 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
       handled: true,
       message: [
         "### Perintah Cepat Omni Assistant",
-        "- `/status` — Cek suhu CPU, RAM, GPU, kipas, baterai & top proses (offline)",
+        "- `/status` — Cek baterai %, suhu CPU, RAM, GPU, kipas & top proses (offline)",
+        "- `/auto <perintah>` — Buat perintah otomatis/jadwal (mis. `/auto kalau baterai 100% tunggu 1 jam lalu pindah ke balanced`)",
+        "- `/tasks` — Lihat semua perintah otomatis & sisa countdown",
+        "- `/cancel <id|all>` — Hapus perintah otomatis",
         "- `/ram` — Ringankan RAM proses background secara aman",
         "- `/screen [fokus]` — Ambil screenshot & analisis layar via Vision AI",
         "- `/clipboard` — Baca isi teks clipboard saat ini",
@@ -456,6 +599,73 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
         .map((line) => `- ${line}`)
         .join("\n")}`,
       toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/tasks") {
+    return {
+      handled: true,
+      message: `### Daftar Perintah Otomatis\n${formatTaskListMarkdown()}`,
+      toolActions: [
+        {
+          tool: "list_scheduled_tasks",
+          summary: `Memuat ${listScheduledTasks().length} perintah otomatis`,
+          ok: true,
+        },
+      ],
+    };
+  }
+
+  if (cmd === "/auto") {
+    if (!arg) {
+      return {
+        handled: true,
+        message:
+          "Contoh penggunaan:\n- `/auto kalau baterai 100% langsung pindah ke balanced mode`\n- `/auto kalau baterai 100% biarkan 1 jam lalu ganti ke balanced mode`\n- `/auto 30 menit lagi ubah kipas ke standard`\n- `/auto 15 menit lagi ingatkan saya istirahat`",
+      };
+    }
+    const parsed = parseNaturalTaskInstruction(arg);
+    if (!parsed) {
+      return {
+        handled: true,
+        message:
+          "Saya belum menangkap kondisi/aksinya. Coba contoh seperti:\n- `/auto kalau baterai 100% langsung pindah ke balanced`\n- `/auto kalau baterai 100% tunggu 1 jam lalu pindah ke balanced`\n- `/auto 30 menit lagi ingatkan saya istirahat`",
+      };
+    }
+    const created = createScheduledTask(parsed);
+    const rem =
+      created.status === "waiting_delay"
+        ? ` (${formatRemainingTime(created.executeAt)})`
+        : "";
+    return {
+      handled: true,
+      message: `### Perintah Otomatis Aktif\n- **Aturan:** ${created.title}\n- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}\n- **Status:** ${created.status === "waiting_delay" ? `Menunggu countdown${rem}` : "Memantau kondisi"}\n- **ID:** \`${created.id}\`\n\n_Catatan: Untuk perubahan mode baterai/kipas ASUS otomatis, pastikan Omni berjalan sebagai Administrator. Cek status kapan saja dengan \`/tasks\`._`,
+      toolActions: [
+        {
+          tool: "create_scheduled_task",
+          summary: `Jadwal aktif: ${created.title}`,
+          ok: true,
+        },
+      ],
+    };
+  }
+
+  if (cmd === "/cancel") {
+    const key = arg || "all";
+    const res = deleteScheduledTask(key);
+    return {
+      handled: true,
+      message:
+        res.removed > 0
+          ? `Berhasil membatalkan **${res.removed}** perintah otomatis.`
+          : `Tidak ditemukan perintah otomatis yang cocok dengan \`${key}\`. Cek dengan \`/tasks\`.`,
+      toolActions: [
+        {
+          tool: "delete_scheduled_task",
+          summary: `Dihapus: ${res.removed}`,
+          ok: res.removed > 0,
+        },
+      ],
     };
   }
 

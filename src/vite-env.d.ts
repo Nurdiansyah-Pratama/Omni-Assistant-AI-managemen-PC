@@ -16,9 +16,11 @@ import type {
 import type {
   AutomationSettings,
   BatteryMode,
+  CreateScheduledTaskInput,
   FanMode,
   MemoryCleanupResult,
   SamsungMode,
+  ScheduledTask,
   SystemStatus,
 } from "./types/systemControl";
 import type {
@@ -108,6 +110,26 @@ declare global {
       forgetMemory: () => Promise<unknown>;
       exportMemory: () => Promise<string | null>;
       importMemory: () => Promise<string | null>;
+      listScheduledTasks: () => Promise<ScheduledTask[]>;
+      createScheduledTask: (
+        input: CreateScheduledTaskInput,
+      ) => Promise<ScheduledTask>;
+      toggleScheduledTask: (input: {
+        id: string;
+        enabled: boolean;
+      }) => Promise<ScheduledTask | null>;
+      deleteScheduledTask: (idOrAll: string) => Promise<{
+        removed: number;
+        remaining: ScheduledTask[];
+      }>;
+      onTaskNotice: (
+        callback: (notice: {
+          id: string;
+          taskId: string;
+          message: string;
+          createdAt: string;
+        }) => void,
+      ) => () => void;
     };
   }
 }

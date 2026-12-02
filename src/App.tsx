@@ -71,6 +71,14 @@ export function App() {
   }, [analyzeScreenFromChat, chat, setChatOpen]);
 
   useEffect(() => {
+    if (!window.assistant?.onTaskNotice) return;
+    return window.assistant.onTaskNotice((notice) => {
+      assistantTips.showNotification(notice.message);
+      chat.addAssistantMessage(notice.message);
+    });
+  }, [assistantTips, chat]);
+
+  useEffect(() => {
     const advisory =
       systemControl.status?.samsungMagician.performanceAdvisory;
     if (

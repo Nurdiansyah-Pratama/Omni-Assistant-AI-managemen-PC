@@ -12,9 +12,10 @@ interface MessageListProps {
 
 const quickStarters = [
   { label: "Cek Status PC", prompt: "/status" },
+  { label: "Baterai 100% → 1 Jam → Balanced", prompt: "/auto kalau baterai 100% biarkan 1 jam lalu pindah ke balanced mode" },
+  { label: "Jadwal Otomatis", prompt: "/tasks" },
   { label: "Ringankan RAM", prompt: "/ram" },
-  { label: "Baca Clipboard", prompt: "/clipboard" },
-  { label: "Daftar Perintah", prompt: "/help" },
+  { label: "Perintah (/help)", prompt: "/help" },
 ];
 
 export function MessageList({

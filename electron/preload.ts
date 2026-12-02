@@ -98,4 +98,33 @@ contextBridge.exposeInMainWorld("assistant", {
   forgetMemory: () => ipcRenderer.invoke("dashboard:forget-memory"),
   exportMemory: () => ipcRenderer.invoke("dashboard:export-memory"),
   importMemory: () => ipcRenderer.invoke("dashboard:import-memory"),
+  listScheduledTasks: () => ipcRenderer.invoke("tasks:list"),
+  createScheduledTask: (input: unknown) =>
+    ipcRenderer.invoke("tasks:create", input),
+  toggleScheduledTask: (input: { id: string; enabled: boolean }) =>
+    ipcRenderer.invoke("tasks:toggle", input),
+  deleteScheduledTask: (idOrAll: string) =>
+    ipcRenderer.invoke("tasks:delete", idOrAll),
+  onTaskNotice: (
+    callback: (notice: {
+      id: string;
+      taskId: string;
+      message: string;
+      createdAt: string;
+    }) => void,
+  ) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      notice: {
+        id: string;
+        taskId: string;
+        message: string;
+        createdAt: string;
+      },
+    ) => callback(notice);
+    ipcRenderer.on("assistant:task-notice", listener);
+    return () => {
+      ipcRenderer.removeListener("assistant:task-notice", listener);
+    };
+  },
 });

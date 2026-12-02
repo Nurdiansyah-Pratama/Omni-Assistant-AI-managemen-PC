@@ -30,6 +30,11 @@ import {
   tryHandleLocalSlashCommand,
   type ExecutedToolAction,
 } from "./agent_tools";
+import {
+  createScheduledTask,
+  formatRemainingTime,
+  parseNaturalTaskInstruction,
+} from "../task_scheduler";
 
 const REQUEST_TIMEOUT_MS = 60_000;
 const TEST_TIMEOUT_MS = 15_000;
@@ -291,12 +296,39 @@ export async function requestAiChat(
   });
 
   if (!candidates.length) {
+    // Even without an AI API key, understand natural Indonesian task scheduling commands!
+    const parsedOfflineTask = parseNaturalTaskInstruction(latestUserText);
+    if (parsedOfflineTask) {
+      const created = createScheduledTask(parsedOfflineTask);
+      const rem =
+        created.status === "waiting_delay"
+          ? ` (${formatRemainingTime(created.executeAt)})`
+          : "";
+      const action: ExecutedToolAction = {
+        tool: "create_scheduled_task",
+        summary: `Jadwal aktif: ${created.title}`,
+        ok: true,
+      };
+      const reply = `Siap! Perintah otomatis sudah saya aktifkan secara lokal (tanpa perlu API key):\n- **Aturan:** ${created.title}\n- **Status:** ${created.status === "waiting_delay" ? `Menunggu countdown${rem}` : "Memantau kondisi"}\n- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}\n- **ID:** \`${created.id}\`\n\n_Tips: Ketik \`/tasks\` untuk cek sisa waktu atau \`/cancel ${created.id}\` untuk membatalkan. Pastikan Omni dijalankan sebagai Administrator bila mengubah mode baterai/kipas ASUS._`;
+      options?.onEvent?.({ type: "tool", action });
+      options?.onEvent?.({ type: "delta", delta: reply });
+      return {
+        ok: true,
+        message: reply,
+        provider: "local",
+        model: "omni-local",
+        latencyMs: Date.now() - startedAll,
+        fallbackUsed: false,
+        toolActions: [action],
+      };
+    }
+
     return {
       ok: false,
       error: {
         code: "missing_api_key",
         message:
-          "AI Offline - Provider belum dikonfigurasi. Buka tombol **AI** untuk menambahkan OpenAI, Gemini, Claude, HuggingFace, atau aktifkan **Ollama Lokal**. (Tips: ketik `/status` atau `/help` untuk perintah lokal offline!)",
+          "AI Offline - Provider belum dikonfigurasi. Buka tombol **AI** untuk menambahkan OpenAI, Gemini, Claude, HuggingFace, atau aktifkan **Ollama Lokal**. (Tips: ketik `/status`, `/auto ...`, `/tasks`, atau `/help` untuk perintah lokal offline!)",
       },
     };
   }

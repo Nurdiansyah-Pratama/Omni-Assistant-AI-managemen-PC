@@ -59,6 +59,7 @@ export interface SystemStatus {
   memoryUsedPercent: number;
   memoryAvailableMb: number;
   onBattery: boolean;
+  batteryPercent: number | null;
   fanMode: FanMode;
   batteryMode: BatteryMode;
   samsungMagician: SamsungMagicianStatus;
@@ -74,4 +75,49 @@ export interface MemoryCleanupResult {
   trimmedProcesses: number;
   releasedMb: number;
   message: string;
+}
+
+export type TaskTriggerType =
+  | "battery_gte"
+  | "battery_lte"
+  | "ram_gte"
+  | "cpu_temp_gte"
+  | "power_plugged"
+  | "power_unplugged"
+  | "timer";
+
+export type TaskActionType =
+  | "set_battery_mode"
+  | "set_fan_mode"
+  | "set_samsung_mode"
+  | "free_memory_safe"
+  | "set_profile"
+  | "notify";
+
+export interface ScheduledTask {
+  id: string;
+  title: string;
+  triggerType: TaskTriggerType;
+  threshold?: number;
+  delayMinutes: number;
+  actionType: TaskActionType;
+  actionArgs: Record<string, unknown>;
+  repeat: boolean;
+  enabled: boolean;
+  status: "watching" | "waiting_delay" | "completed" | "failed" | "paused";
+  conditionMetAt: string | null;
+  executeAt: string | null;
+  lastRunAt: string | null;
+  lastResult: string | null;
+  createdAt: string;
+}
+
+export interface CreateScheduledTaskInput {
+  title?: string;
+  triggerType: TaskTriggerType;
+  threshold?: number;
+  delayMinutes?: number;
+  actionType: TaskActionType;
+  actionArgs?: Record<string, unknown>;
+  repeat?: boolean;
 }

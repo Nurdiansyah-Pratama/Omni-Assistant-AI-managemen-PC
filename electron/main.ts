@@ -60,6 +60,16 @@ import {
   initializeLocalApiServer,
   stopLocalApiServer,
 } from "./local_api_server";
+import {
+  createScheduledTask,
+  deleteScheduledTask,
+  initializeTaskScheduler,
+  listScheduledTasks,
+  onSchedulerNotice,
+  stopTaskScheduler,
+  toggleScheduledTask,
+  type CreateScheduledTaskInput,
+} from "./task_scheduler";
 
 const COMPACT_SIZE = { width: 280, height: 220 };
 const EXPANDED_SIZE = { width: 430, height: 640 };
@@ -380,6 +390,13 @@ if (gotSingleInstanceLock) {
     initializeSystemControl();
     initializeDashboardAutomation();
     initializeLocalApiServer();
+    initializeTaskScheduler();
+
+    onSchedulerNotice((notice) => {
+      if (assistantWindow && !assistantWindow.isDestroyed()) {
+        assistantWindow.webContents.send("assistant:task-notice", notice);
+      }
+    });
 
     ipcMain.on("assistant:set-expanded", (_event, expanded: boolean) => {
       resizeAssistantWindow(expanded);
@@ -566,6 +583,20 @@ if (gotSingleInstanceLock) {
     ipcMain.handle("dashboard:export-memory", () => exportDashboardMemory());
     ipcMain.handle("dashboard:import-memory", () => importDashboardMemory());
 
+    ipcMain.handle("tasks:list", () => listScheduledTasks());
+    ipcMain.handle(
+      "tasks:create",
+      (_event, input: CreateScheduledTaskInput) => createScheduledTask(input),
+    );
+    ipcMain.handle(
+      "tasks:toggle",
+      (_event, input: { id: string; enabled: boolean }) =>
+        toggleScheduledTask(input.id, input.enabled),
+    );
+    ipcMain.handle("tasks:delete", (_event, idOrAll: string) =>
+      deleteScheduledTask(idOrAll),
+    );
+
     createAssistantWindow();
     createSystemTray();
     registerGlobalShortcuts();
@@ -580,6 +611,7 @@ if (gotSingleInstanceLock) {
   app.on("before-quit", () => {
     activeStreamAbort?.abort();
     globalShortcut.unregisterAll();
+    stopTaskScheduler();
     flushMemorySync();
     stopLocalApiServer();
     tray?.destroy();
@@ -588,6 +620,7 @@ if (gotSingleInstanceLock) {
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {
+      stopTaskScheduler();
       flushMemorySync();
       stopLocalApiServer();
       app.quit();

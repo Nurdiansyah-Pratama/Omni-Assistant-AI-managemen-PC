@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   AutomationSettings,
   BatteryMode,
   FanMode,
   SamsungMode,
+  ScheduledTask,
   SystemStatus,
 } from "../../types/systemControl";
 
@@ -37,8 +38,66 @@ export function SystemControlPanel({
   onClose,
 }: SystemControlPanelProps) {
   const [draft, setDraft] = useState(settings);
+  const [tasks, setTasks] = useState<ScheduledTask[]>([]);
+  const [taskBusy, setTaskBusy] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
+
+  const loadTasks = useCallback(async () => {
+    if (!window.assistant?.listScheduledTasks) return;
+    try {
+      setTasks(await window.assistant.listScheduledTasks());
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    void loadTasks();
+    const timer = window.setInterval(() => void loadTasks(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [loadTasks]);
+
+  const addQuickBatteryRule = async (delayMinutes: number) => {
+    if (!window.assistant?.createScheduledTask) return;
+    setTaskBusy(true);
+    try {
+      await window.assistant.createScheduledTask({
+        triggerType: "battery_gte",
+        threshold: 100,
+        delayMinutes,
+        actionType: "set_battery_mode",
+        actionArgs: { mode: "balanced" },
+        repeat: false,
+      });
+      await loadTasks();
+    } finally {
+      setTaskBusy(false);
+    }
+  };
+
+  const handleToggleTask = async (task: ScheduledTask) => {
+    if (!window.assistant?.toggleScheduledTask) return;
+    setTaskBusy(true);
+    try {
+      await window.assistant.toggleScheduledTask({
+        id: task.id,
+        enabled: !task.enabled,
+      });
+      await loadTasks();
+    } finally {
+      setTaskBusy(false);
+    }
+  };
+
+  const handleDeleteTask = async (id: string) => {
+    if (!window.assistant?.deleteScheduledTask) return;
+    setTaskBusy(true);
+    try {
+      const res = await window.assistant.deleteScheduledTask(id);
+      setTasks(res.remaining);
+    } finally {
+      setTaskBusy(false);
+    }
+  };
 
   const updateNumber = (
     key: keyof AutomationSettings,
@@ -132,6 +191,112 @@ export function SystemControlPanel({
           warning={false}
           detail={status?.temperatureSource}
         />
+        <StatusCard
+          label="Baterai"
+          value={
+            status?.batteryPercent === null ||
+            status?.batteryPercent === undefined
+              ? status
+                ? status.onBattery
+                  ? "Pakai Baterai"
+                  : "Adaptor AC"
+                : "Membaca..."
+              : `${status.batteryPercent}% · ${status.onBattery ? "Baterai" : "Adaptor AC"}`
+          }
+          warning={
+            status?.batteryPercent !== null &&
+            status?.batteryPercent !== undefined &&
+            status.batteryPercent <= 20 &&
+            status.onBattery
+          }
+          detail={`Mode cas: ${formatBatteryModeLabel(status?.batteryMode)}`}
+        />
+      </div>
+
+      {/* Smart Conditional & Delayed Tasks ("Bisa Disuruh") */}
+      <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Perintah Otomatis &amp; Jadwal
+            </p>
+            <p className="text-[10px] text-slate-500">
+              Bisa disuruh langsung via chat (mis. &ldquo;kalo baterai 100% tunggu 1 jam lalu ke balanced&rdquo;).
+            </p>
+          </div>
+          <span className="rounded-full bg-white px-2 py-0.5 text-[9px] font-semibold text-indigo-700">
+            {tasks.filter((t) => t.enabled).length} aktif
+          </span>
+        </div>
+
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={taskBusy}
+            onClick={() => void addQuickBatteryRule(0)}
+            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
+          >
+            + 100% → Balanced langsung
+          </button>
+          <button
+            type="button"
+            disabled={taskBusy}
+            onClick={() => void addQuickBatteryRule(60)}
+            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
+          >
+            + 100% → Tunggu 1 jam → Balanced
+          </button>
+        </div>
+
+        {tasks.length > 0 ? (
+          <div className="mt-2 space-y-1.5">
+            {tasks.slice(0, 6).map((task) => (
+              <div
+                key={task.id}
+                className="rounded-lg border border-indigo-100 bg-white p-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold text-slate-800">
+                      {task.title}
+                    </p>
+                    <p className="text-[9px] text-slate-500">
+                      {formatTaskStatus(task)}
+                      {task.repeat ? " · Berulang" : " · Sekali"}
+                    </p>
+                    {task.lastResult && (
+                      <p className="mt-0.5 text-[9px] text-slate-400">
+                        {task.lastResult}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={taskBusy}
+                      onClick={() => void handleToggleTask(task)}
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 hover:bg-slate-100"
+                    >
+                      {task.enabled ? "Pause" : "Aktifkan"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={taskBusy}
+                      onClick={() => void handleDeleteTask(task.id)}
+                      className="rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[9px] font-semibold text-red-600 hover:bg-red-100"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-2 text-[10px] text-slate-500">
+            Belum ada jadwal aktif. Klik tombol cepat di atas atau ketik langsung di chat!
+          </p>
+        )}
       </div>
 
       <div className="mt-3 rounded-xl border border-blue-200 bg-blue-50/70 p-3">
@@ -653,4 +818,29 @@ function ControlButton({
       {children}
     </button>
   );
+}
+
+function formatBatteryModeLabel(mode?: BatteryMode) {
+  if (mode === "balanced") return "Balanced (80%)";
+  if (mode === "lifespan") return "Lifespan (60%)";
+  if (mode === "full") return "Full Capacity (100%)";
+  return "-";
+}
+
+function formatTaskStatus(task: ScheduledTask) {
+  if (task.status === "watching") return "Memantau kondisi";
+  if (task.status === "waiting_delay") {
+    if (!task.executeAt) return "Menunggu jadwal";
+    const diffMin = Math.ceil((Date.parse(task.executeAt) - Date.now()) / 60_000);
+    if (diffMin <= 0) return "Mengeksekusi sebentar lagi";
+    if (diffMin < 60) return `Countdown: ${diffMin} menit lagi`;
+    const hrs = Math.floor(diffMin / 60);
+    const mins = diffMin % 60;
+    return mins > 0
+      ? `Countdown: ${hrs} jam ${mins} menit lagi`
+      : `Countdown: ${hrs} jam lagi`;
+  }
+  if (task.status === "completed") return "Selesai";
+  if (task.status === "failed") return "Gagal";
+  return "Pause";
 }

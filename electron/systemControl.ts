@@ -63,6 +63,7 @@ export interface SystemStatus {
   memoryUsedPercent: number;
   memoryAvailableMb: number;
   onBattery: boolean;
+  batteryPercent: number | null;
   fanMode: FanMode;
   batteryMode: BatteryMode;
   samsungMagician: SamsungMagicianStatus;
@@ -367,7 +368,49 @@ function getFanMode(): FanMode {
     : "standard";
 }
 
-function getBatteryMode(): BatteryMode {
+let cachedBatteryPercent: number | null = null;
+let lastBatteryReadAt = 0;
+let pendingBatteryRead: Promise<number | null> | null = null;
+const BATTERY_CACHE_TTL_MS = 15_000;
+
+export async function readBatteryPercent(force = false): Promise<number | null> {
+  const now = Date.now();
+  if (!force && lastBatteryReadAt > 0 && now - lastBatteryReadAt < BATTERY_CACHE_TTL_MS) {
+    return cachedBatteryPercent;
+  }
+  if (pendingBatteryRead) return pendingBatteryRead;
+
+  pendingBatteryRead = (async () => {
+    try {
+      const output = await runPowerShell(`
+        $bat = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($bat -and $null -ne $bat.EstimatedChargeRemaining) {
+          [int]$bat.EstimatedChargeRemaining
+        } else {
+          Add-Type -AssemblyName System.Windows.Forms
+          $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
+          if ($ps.BatteryChargeStatus -ne 'NoSystemBattery') {
+            [math]::Round($ps.BatteryLifePercent * 100)
+          }
+        }
+      `);
+      const parsed = Number.parseInt(output, 10);
+      const valid = Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : null;
+      cachedBatteryPercent = valid;
+      lastBatteryReadAt = Date.now();
+      return valid;
+    } catch {
+      lastBatteryReadAt = Date.now();
+      return cachedBatteryPercent;
+    } finally {
+      pendingBatteryRead = null;
+    }
+  })();
+
+  return pendingBatteryRead;
+}
+
+export function getBatteryMode(): BatteryMode {
   const value = readAsusValue("BatteryHealthCharging");
   if (value === 60) return "lifespan";
   if (value === 80) return "balanced";
@@ -445,11 +488,12 @@ export async function getSystemStatus(
 
   const task = (async () => {
     try {
-      const [libreHardware, windowsHardware, topMemoryProcesses] =
+      const [libreHardware, windowsHardware, topMemoryProcesses, batteryPercent] =
         await Promise.all([
           readLibreHardwareMonitor(),
           readWindowsHardware(),
           readTopMemoryProcesses(),
+          readBatteryPercent(),
         ]);
 
       // Only read fallback ACPI temperature if LibreHardwareMonitor is not providing it
@@ -503,6 +547,7 @@ export async function getSystemStatus(
             : Math.round(libreHardware.memoryLoadPercent),
         memoryAvailableMb: Math.round(freeMemory / 1024 / 1024),
         onBattery,
+        batteryPercent,
         fanMode: getFanMode(),
         batteryMode: getBatteryMode(),
         samsungMagician,
