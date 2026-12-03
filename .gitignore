@@ -6,3 +6,12 @@ release
 *.log
 .codex-remote-attachments/
 
+# Environment & Secrets (NEVER commit API keys or local .env files)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+vision-settings.json
+scheduled-tasks.json
+laptop-care.json

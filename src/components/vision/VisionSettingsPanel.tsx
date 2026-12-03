@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   AiProvider,
+  OllamaLocalStatus,
   ProviderTestResult,
   VisionProvider,
   VisionSettings,
@@ -61,7 +62,7 @@ const cloudProviderRows: Array<{
   },
 ];
 
-const ollamaPresets = ["qwen3:8b", "llama3.2-vision", "gemma3:4b"];
+const ollamaPresets = ["qwen3:4b", "qwen3:8b", "llama3.2", "gemma3:4b"];
 
 export function VisionSettingsPanel({
   settings,
@@ -92,6 +93,47 @@ export function VisionSettingsPanel({
   const [huggingFaceApiKey, setHuggingFaceApiKey] = useState("");
   const [isBusy, setIsBusy] = useState<AiProvider | "save" | null>(null);
   const [status, setStatus] = useState("");
+  const [ollamaLocal, setOllamaLocal] = useState<OllamaLocalStatus | null>(null);
+  const [ollamaBusy, setOllamaBusy] = useState(false);
+
+  const refreshOllamaLocal = useCallback(async (url?: string) => {
+    if (!window.assistant?.detectOllama) return;
+    setOllamaBusy(true);
+    try {
+      const detected = await window.assistant.detectOllama(url);
+      setOllamaLocal(detected);
+    } finally {
+      setOllamaBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshOllamaLocal(settings.ollamaBaseUrl);
+  }, [refreshOllamaLocal, settings.ollamaBaseUrl]);
+
+  const handleStartOllama = async () => {
+    if (!window.assistant?.startOllama) return;
+    setOllamaBusy(true);
+    setStatus("Menyalakan server Ollama lokal...");
+    try {
+      const res = await window.assistant.startOllama(ollamaBaseUrl);
+      setOllamaLocal(res);
+      if (res.running) {
+        if (res.recommendedModel && !res.models.includes(ollamaModel)) {
+          setOllamaModel(res.recommendedModel);
+        }
+        setStatus(
+          `Ollama aktif (${res.models.length} model lokal terdeteksi).`,
+        );
+      } else {
+        setStatus(
+          "Ollama belum merespons. Coba buka aplikasi Ollama dari Start Menu lalu klik Deteksi.",
+        );
+      }
+    } finally {
+      setOllamaBusy(false);
+    }
+  };
 
   useEffect(() => {
     setProvider(settings.provider);
@@ -239,8 +281,10 @@ export function VisionSettingsPanel({
           ))}
         </div>
         <p className="mt-1.5 text-[10px] text-slate-500">
-          Auto memilih provider terkonfigurasi terbaik (Coding: Claude/OpenAI,
-          Desain: Gemini/Claude, Vision: OpenAI/Gemini/Claude/Ollama).
+          Mode <strong>Auto</strong> memakai provider API Key online jika tersedia,
+          dan otomatis fallback ke <strong>Ollama AI Offline</strong> bila tanpa
+          internet/API Key. API Key juga bisa diisi di file <code>.env</code>{" "}
+          lokal (tidak pernah di-push ke GitHub).
         </p>
       </div>
 
@@ -320,14 +364,16 @@ export function VisionSettingsPanel({
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-[11px] font-semibold text-slate-800">
-                Ollama Lokal (Offline · Gratis · Tanpa API Key)
+                Ollama AI Offline (Lokal · Gratis · Tanpa API Key)
               </p>
               <p className="text-[10px] text-slate-500">
-                {ollamaStatus?.status === "connected"
-                  ? `Connected${ollamaStatus.latencyMs ? ` - ${ollamaStatus.latencyMs} ms` : ""}`
-                  : ollamaEnabled
-                    ? ollamaStatus?.message || "Aktif - belum dites"
-                    : "Nonaktif - aktifkan untuk memakai LLM lokal"}
+                {ollamaLocal?.running
+                  ? `Aktif · ${ollamaLocal.models.length} model lokal siap dipakai offline`
+                  : ollamaLocal?.installed
+                    ? `Terpasang (${ollamaLocal.models.length} model di disk) · Server belum menyala`
+                    : ollamaStatus?.status === "connected"
+                      ? `Connected${ollamaStatus.latencyMs ? ` - ${ollamaStatus.latencyMs} ms` : ""}`
+                      : "Belum terdeteksi — pasang Ollama untuk AI offline"}
               </p>
             </div>
             <label className="flex cursor-pointer items-center gap-1.5 text-[10px] font-semibold text-emerald-700">
@@ -347,7 +393,7 @@ export function VisionSettingsPanel({
               <input
                 value={ollamaModel}
                 onChange={(e) => setOllamaModel(e.target.value)}
-                placeholder="qwen3:8b"
+                placeholder="qwen3:4b"
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-emerald-400"
               />
             </label>
@@ -362,31 +408,74 @@ export function VisionSettingsPanel({
             </label>
           </div>
 
+          {ollamaLocal && ollamaLocal.models.length > 0 && (
+            <div className="mt-2">
+              <p className="text-[9px] font-semibold text-emerald-700">
+                Model terdeteksi di laptop Anda (klik untuk memilih):
+              </p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {ollamaLocal.models.map((modelName) => (
+                  <button
+                    key={modelName}
+                    type="button"
+                    onClick={() => setOllamaModel(modelName)}
+                    className={`rounded-md px-1.5 py-0.5 text-[9px] font-semibold transition ${
+                      ollamaModel === modelName
+                        ? "bg-emerald-600 text-white"
+                        : "bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                    }`}
+                  >
+                    {modelName}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="mt-1.5 flex flex-wrap gap-1">
-            {ollamaPresets.map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setOllamaModel(preset)}
-                className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 hover:bg-emerald-100 hover:text-emerald-800"
-              >
-                {preset}
-              </button>
-            ))}
+            {ollamaPresets
+              .filter((preset) => !(ollamaLocal?.models ?? []).includes(preset))
+              .map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setOllamaModel(preset)}
+                  className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[9px] font-medium text-slate-600 hover:bg-emerald-100 hover:text-emerald-800"
+                >
+                  {preset}
+                </button>
+              ))}
           </div>
 
-          <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <div className="mt-2 grid grid-cols-3 gap-1.5">
             <SmallActionButton
-              disabled={Boolean(isBusy)}
+              disabled={Boolean(isBusy) || ollamaBusy}
+              onClick={() => void refreshOllamaLocal(ollamaBaseUrl)}
+            >
+              {ollamaBusy ? "..." : "Deteksi"}
+            </SmallActionButton>
+            {ollamaLocal?.installed && !ollamaLocal.running ? (
+              <button
+                type="button"
+                disabled={Boolean(isBusy) || ollamaBusy}
+                onClick={() => void handleStartOllama()}
+                className="rounded-lg bg-emerald-600 px-2 py-1.5 text-[10px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                Jalankan
+              </button>
+            ) : (
+              <SmallActionButton
+                disabled={Boolean(isBusy) || ollamaBusy}
+                onClick={() => handleTest("ollama")}
+              >
+                Test Lokal
+              </SmallActionButton>
+            )}
+            <SmallActionButton
+              disabled={Boolean(isBusy) || ollamaBusy}
               onClick={() => handleSaveProvider("ollama")}
             >
-              {isBusy === "ollama" ? "..." : "Simpan Ollama"}
-            </SmallActionButton>
-            <SmallActionButton
-              disabled={Boolean(isBusy)}
-              onClick={() => handleTest("ollama")}
-            >
-              Test Koneksi Lokal
+              {isBusy === "ollama" ? "..." : "Simpan"}
             </SmallActionButton>
           </div>
         </div>

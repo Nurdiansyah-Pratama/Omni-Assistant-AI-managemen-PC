@@ -16,6 +16,7 @@ import {
 import { readWindowsHardware } from "./windowsHardware";
 import { showNotification } from "./notification_service";
 import { addDecision } from "./memory_manager";
+import { recordThermalTelemetryAndAdvise } from "./laptop_care";
 
 const execFileAsync = promisify(execFile);
 const POWERSHELL = path.join(
@@ -1099,6 +1100,19 @@ async function runAutomationCycle() {
     );
     if (samsungAction) {
       lastAction = samsungAction;
+    }
+
+    // 5. Autonomous Hardware Longevity & Thermal Care Tracking (zero extra PowerShell!)
+    const careAdvisory = recordThermalTelemetryAndAdvise({
+      tempC: status.temperatureCelsius,
+      cpuLoadPercent: status.cpuLoadPercent,
+      workloadState: status.workloadState,
+      batteryMode: status.batteryMode,
+      onBattery: status.onBattery,
+    });
+    if (careAdvisory) {
+      addDecision(careAdvisory);
+      emitSystemNotice(careAdvisory);
     }
   } catch (error) {
     lastError =

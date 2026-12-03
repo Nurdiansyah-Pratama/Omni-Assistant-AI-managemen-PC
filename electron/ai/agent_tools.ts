@@ -31,6 +31,13 @@ import {
   openWindowsTaskManager,
   requestUserApproval,
 } from "../pc_manager_bridge";
+import {
+  formatHardwareCareGuidesMarkdown,
+  formatLaptopHealthMarkdown,
+  getLaptopHealthReport,
+  markMaintenanceDone,
+  type MaintenanceItemId,
+} from "../laptop_care";
 import { analyzeScreenshot, type VisionMode } from "../vision";
 import { getVisionSettings } from "../visionSettings";
 import { logAiEvent } from "./ai_logger";
@@ -88,9 +95,10 @@ export async function buildLiveContextSummary(): Promise<{
     .map((item) => item.note);
 
   try {
-    const [snapshot, status] = await Promise.all([
+    const [snapshot, status, health] = await Promise.all([
       getDashboardSnapshot().catch(() => null),
       getSystemStatus().catch(() => null),
+      getLaptopHealthReport(false).catch(() => null),
     ]);
 
     const lines: string[] = [
@@ -136,6 +144,22 @@ export async function buildLiveContextSummary(): Promise<{
           .map((p) => `${p.name} (${p.memoryMb} MB)`)
           .join(", ");
         lines.push(`Proses RAM terbesar: ${top}`);
+      }
+    }
+
+    if (health) {
+      const batHealth =
+        health.batteryHealth.healthPercent !== null
+          ? `Kesehatan baterai ${health.batteryHealth.healthPercent}%`
+          : "Kesehatan baterai tidak terbaca";
+      const dueItems = health.maintenance
+        .filter((m) => m.status === "due" || m.status === "urgent")
+        .map((m) => m.title);
+      lines.push(
+        `Kesehatan Mesin Laptop: ${health.overallScore}/100 (${health.grade}) · ${batHealth} · ${health.thermal.thermalDiagnosis}`,
+      );
+      if (dueItems.length > 0) {
+        lines.push(`Perawatan jatuh tempo/disarankan: ${dueItems.join(", ")}`);
       }
     }
 
@@ -225,6 +249,47 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             ok: true,
           },
           outputForModel: report,
+        };
+      }
+
+      case "get_laptop_health": {
+        const report = await getLaptopHealthReport(false);
+        return {
+          action: {
+            tool,
+            summary: `Skor kesehatan laptop: ${report.overallScore}/100 (${report.grade})`,
+            ok: true,
+          },
+          outputForModel: formatLaptopHealthMarkdown(report),
+        };
+      }
+
+      case "record_maintenance_done": {
+        const rawId = String(call.args.itemId ?? "").toLowerCase();
+        const validIds: MaintenanceItemId[] = [
+          "fan_cleaning",
+          "thermal_paste",
+          "storage_cleanup",
+          "system_updates",
+          "battery_care",
+        ];
+        const itemId: MaintenanceItemId = validIds.includes(
+          rawId as MaintenanceItemId,
+        )
+          ? (rawId as MaintenanceItemId)
+          : "fan_cleaning";
+        const note =
+          typeof call.args.note === "string" ? call.args.note : undefined;
+        const updated = await markMaintenanceDone(itemId, note);
+        const item = updated.maintenance.find((m) => m.id === itemId);
+        addDecision(`Perawatan selesai dicatat: ${item?.title ?? itemId}`);
+        return {
+          action: {
+            tool,
+            summary: `Perawatan dicatat selesai: ${item?.title ?? itemId}`,
+            ok: true,
+          },
+          outputForModel: `Jadwal perawatan "${item?.title ?? itemId}" sudah ditandai selesai hari ini. Skor kesehatan laptop kini ${updated.overallScore}/100 (${updated.grade}).`,
         };
       }
 
@@ -793,6 +858,9 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
       message: [
         "### Perintah Cepat Omni Assistant",
         "- `/status` — Cek baterai %, suhu CPU, RAM, GPU, kipas & top proses (offline)",
+        "- `/rawat` — Laporan skor kesehatan mesin, baterai, SSD, tren suhu & jadwal perawatan",
+        "- `/tips [kipas|paste|pad|baterai]` — Panduan bersihkan kipas & rekomendasi thermal paste/pad terbaik",
+        "- `/done <kipas|paste|storage|update|baterai>` — Tandai perawatan selesai & reset jadwal",
         "- `/taskmgr` — Inspeksi Task Manager, Startup Apps, file temp & status Microsoft PC Manager",
         "- `/pcmanager` — Buka aplikasi Microsoft PC Manager",
         "- `/apps [nama]` — Cari aplikasi terpasang di Windows",
@@ -823,6 +891,59 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
         .split("\n")
         .map((line) => `- ${line}`)
         .join("\n")}`,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/rawat" || cmd === "/health" || cmd === "/perawatan") {
+    const res = await executeAgentTool({ name: "get_laptop_health", args: {} });
+    return {
+      handled: true,
+      message: res.outputForModel,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/tips" || cmd === "/paste" || cmd === "/kipas") {
+    const topic =
+      arg || (cmd === "/paste" ? "paste pad" : cmd === "/kipas" ? "kipas" : "");
+    return {
+      handled: true,
+      message: formatHardwareCareGuidesMarkdown(topic),
+      toolActions: [
+        {
+          tool: "get_laptop_health",
+          summary: "Menampilkan panduan perawatan mesin & thermal",
+          ok: true,
+        },
+      ],
+    };
+  }
+
+  if (cmd === "/done") {
+    const q = arg.toLowerCase();
+    let itemId: MaintenanceItemId | null = null;
+    if (/kipas|fan|debu/.test(q)) itemId = "fan_cleaning";
+    else if (/paste|pasta|pad|thermal|repaste/.test(q)) itemId = "thermal_paste";
+    else if (/storage|disk|temp|sampah/.test(q)) itemId = "storage_cleanup";
+    else if (/update|bios|driver/.test(q)) itemId = "system_updates";
+    else if (/baterai|batre|battery/.test(q)) itemId = "battery_care";
+
+    if (!itemId) {
+      return {
+        handled: true,
+        message:
+          "Gunakan: `/done kipas`, `/done paste`, `/done storage`, `/done update`, atau `/done baterai` untuk menandai perawatan sudah selesai.",
+      };
+    }
+
+    const res = await executeAgentTool({
+      name: "record_maintenance_done",
+      args: { itemId },
+    });
+    return {
+      handled: true,
+      message: `✅ ${res.outputForModel}`,
       toolActions: [res.action],
     };
   }

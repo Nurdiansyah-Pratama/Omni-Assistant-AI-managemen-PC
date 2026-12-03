@@ -88,3 +88,12 @@ export interface ScreenAnalysis {
   provider: AiProvider;
   analysis: string;
 }
+
+export interface OllamaLocalStatus {
+  installed: boolean;
+  running: boolean;
+  binaryPath: string | null;
+  baseUrl: string;
+  models: string[];
+  recommendedModel: string | null;
+}

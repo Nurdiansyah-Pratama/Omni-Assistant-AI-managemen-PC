@@ -5,6 +5,7 @@ import { logAiEvent } from "./ai/ai_logger";
 import { testProvider } from "./ai/ai_router";
 import type { AiProvider, ProviderTestResult } from "./ai/base_provider";
 import { DEFAULT_OLLAMA_BASE_URL } from "./ai/ollama_provider";
+import { loadLocalEnvOnce } from "./env_loader";
 import {
   decryptSecret,
   encryptSecret,
@@ -102,9 +103,9 @@ const defaults: StoredVisionSettings = {
   geminiModel: "gemini-3.8-flash",
   anthropicModel: "claude-sonnet-5-5",
   huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
-  ollamaModel: "qwen3:8b",
+  ollamaModel: "qwen3:4b",
   ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
-  ollamaEnabled: false,
+  ollamaEnabled: true,
   contextAwareChat: true,
   agenticToolsEnabled: true,
   providerStatus: {
@@ -114,7 +115,7 @@ const defaults: StoredVisionSettings = {
     huggingface: { ...offlineStatus },
     ollama: {
       status: "offline",
-      message: "Ollama Lokal nonaktif / belum dites",
+      message: "Ollama Lokal siap dideteksi (klik Test / Deteksi)",
       latencyMs: null,
     },
   },
@@ -198,33 +199,66 @@ function statusFromTest(result: ProviderTestResult): ProviderConnectionStatus {
   };
 }
 
+function parseEnvBoolean(value?: string) {
+  if (!value) return undefined;
+  const v = value.trim().toLowerCase();
+  if (v === "true" || v === "1" || v === "yes") return true;
+  if (v === "false" || v === "0" || v === "no") return false;
+  return undefined;
+}
+
 export function getVisionSettings(): VisionSettings {
+  loadLocalEnvOnce();
+  const hasStoredFile = fs.existsSync(getSettingsFile());
   const stored = readStoredSettings();
+  const envProvider = process.env.OMNI_AI_PROVIDER?.trim().toLowerCase();
+  const envOllamaEnabled = parseEnvBoolean(process.env.OLLAMA_ENABLED);
 
   return {
-    provider: stored.provider,
-    openaiModel: stored.openaiModel,
-    geminiModel: stored.geminiModel,
-    anthropicModel: stored.anthropicModel,
-    huggingFaceModel: stored.huggingFaceModel,
-    ollamaModel: stored.ollamaModel,
-    ollamaBaseUrl: process.env.OLLAMA_BASE_URL ?? stored.ollamaBaseUrl,
-    ollamaEnabled: stored.ollamaEnabled,
+    provider:
+      !hasStoredFile && isVisionProvider(envProvider)
+        ? envProvider
+        : stored.provider,
+    openaiModel:
+      !hasStoredFile && process.env.OPENAI_MODEL?.trim()
+        ? process.env.OPENAI_MODEL.trim()
+        : stored.openaiModel,
+    geminiModel:
+      !hasStoredFile && process.env.GEMINI_MODEL?.trim()
+        ? process.env.GEMINI_MODEL.trim()
+        : stored.geminiModel,
+    anthropicModel:
+      !hasStoredFile && process.env.ANTHROPIC_MODEL?.trim()
+        ? process.env.ANTHROPIC_MODEL.trim()
+        : stored.anthropicModel,
+    huggingFaceModel:
+      !hasStoredFile && process.env.HF_MODEL?.trim()
+        ? process.env.HF_MODEL.trim()
+        : stored.huggingFaceModel,
+    ollamaModel:
+      !hasStoredFile && process.env.OLLAMA_MODEL?.trim()
+        ? process.env.OLLAMA_MODEL.trim()
+        : stored.ollamaModel,
+    ollamaBaseUrl: process.env.OLLAMA_BASE_URL?.trim() || stored.ollamaBaseUrl,
+    ollamaEnabled:
+      !hasStoredFile && envOllamaEnabled !== undefined
+        ? envOllamaEnabled
+        : stored.ollamaEnabled,
     contextAwareChat: stored.contextAwareChat,
     agenticToolsEnabled: stored.agenticToolsEnabled,
     openaiApiKey:
-      process.env.OPENAI_API_KEY ??
+      process.env.OPENAI_API_KEY?.trim() ||
       decryptSecret(stored.encryptedOpenaiApiKey),
     geminiApiKey:
-      process.env.GEMINI_API_KEY ??
-      process.env.GOOGLE_API_KEY ??
+      process.env.GEMINI_API_KEY?.trim() ||
+      process.env.GOOGLE_API_KEY?.trim() ||
       decryptSecret(stored.encryptedGeminiApiKey),
     anthropicApiKey:
-      process.env.ANTHROPIC_API_KEY ??
+      process.env.ANTHROPIC_API_KEY?.trim() ||
       decryptSecret(stored.encryptedAnthropicApiKey),
     huggingFaceApiKey:
-      process.env.HF_API_KEY ??
-      process.env.HUGGINGFACE_API_KEY ??
+      process.env.HF_API_KEY?.trim() ||
+      process.env.HUGGINGFACE_API_KEY?.trim() ||
       decryptSecret(stored.encryptedHuggingFaceApiKey),
   };
 }

@@ -150,4 +150,12 @@ contextBridge.exposeInMainWorld("assistant", {
       ipcRenderer.removeListener("assistant:approvals-changed", listener);
     };
   },
+  getLaptopHealthReport: (force?: boolean) =>
+    ipcRenderer.invoke("care:get-report", force),
+  markMaintenanceDone: (input: { itemId: string; note?: string }) =>
+    ipcRenderer.invoke("care:mark-done", input),
+  detectOllama: (baseUrl?: string) =>
+    ipcRenderer.invoke("ollama:detect", baseUrl),
+  startOllama: (baseUrl?: string) =>
+    ipcRenderer.invoke("ollama:start", baseUrl),
 });

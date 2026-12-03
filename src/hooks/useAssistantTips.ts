@@ -3,9 +3,9 @@ import type { VisionMode } from "../types/vision";
 
 const passiveTips = [
   "Tekan Ctrl+Shift+Space kapan saja untuk membuka Omni.",
-  "Klik saya untuk chat, atau ketik /status untuk cek PC.",
-  "Tekan Ctrl+Shift+S untuk analisis layar atau Ctrl+Shift+V untuk clipboard.",
-  "Seret pegangan di atas untuk memindahkan saya.",
+  "Ketik /rawat untuk cek kesehatan baterai, SSD & jadwal bersihkan kipas.",
+  "Ketik /tips untuk rekomendasi thermal paste (PTM7950/MX-6) & perawatan laptop.",
+  "Klik saya untuk chat lewat API Key atau Ollama AI offline.",
 ];
 
 export function useAssistantTips() {

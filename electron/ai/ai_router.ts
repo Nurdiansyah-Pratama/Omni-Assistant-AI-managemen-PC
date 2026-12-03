@@ -21,7 +21,15 @@ import {
   requestHuggingFaceProvider,
   testHuggingFaceProvider,
 } from "./huggingface_provider";
-import { requestOllamaProvider, testOllamaProvider } from "./ollama_provider";
+import {
+  detectOllamaStatus,
+  requestOllamaProvider,
+  testOllamaProvider,
+} from "./ollama_provider";
+import {
+  formatHardwareCareGuidesMarkdown,
+  isHardwareCareQuestion,
+} from "../laptop_care";
 import {
   buildLiveContextSummary,
   executeAgentTool,
@@ -328,6 +336,17 @@ export async function requestAiChat(
     requiresVision: request.requiresVision,
   }).filter((provider) => providerIsConfigured(provider, settings));
 
+  // Hybrid auto-fallback: in "auto" mode, if Ollama is installed locally,
+  // include it as offline fallback automatically even if cloud keys aren't set or fail.
+  if (settings.provider === "auto" && !candidates.includes("ollama")) {
+    const localOllama = await detectOllamaStatus(settings.ollamaBaseUrl).catch(
+      () => null,
+    );
+    if (localOllama && localOllama.installed && localOllama.models.length > 0) {
+      candidates.push("ollama");
+    }
+  }
+
   logAiEvent("chat_request", {
     provider: settings.provider,
     mode,
@@ -363,12 +382,26 @@ export async function requestAiChat(
       };
     }
 
+    // Also answer hardware care questions (fan cleaning, thermal paste/pad, battery/SSD care) offline!
+    if (isHardwareCareQuestion(latestUserText)) {
+      const guideReply = formatHardwareCareGuidesMarkdown(latestUserText);
+      options?.onEvent?.({ type: "delta", delta: guideReply });
+      return {
+        ok: true,
+        message: guideReply,
+        provider: "local",
+        model: "omni-care-guide",
+        latencyMs: Date.now() - startedAll,
+        fallbackUsed: false,
+      };
+    }
+
     return {
       ok: false,
       error: {
         code: "missing_api_key",
         message:
-          "AI Offline - Provider belum dikonfigurasi. Buka tombol **AI** untuk menambahkan OpenAI, Gemini, Claude, HuggingFace, atau aktifkan **Ollama Lokal**. (Tips: ketik `/status`, `/auto ...`, `/tasks`, atau `/help` untuk perintah lokal offline!)",
+          "AI Offline - Provider belum dikonfigurasi. Buka tombol **AI** untuk menambahkan OpenAI, Gemini, Claude, HuggingFace, atau jalankan **Ollama Lokal**. (Tips: ketik `/status`, `/rawat`, `/tips`, `/auto ...`, atau `/help` untuk perintah lokal offline!)",
       },
     };
   }
@@ -497,6 +530,19 @@ export async function requestAiChat(
     } finally {
       cleanup();
     }
+  }
+
+  if (isHardwareCareQuestion(latestUserText)) {
+    const guideReply = `${formatHardwareCareGuidesMarkdown(latestUserText)}\n\n_(Dijawab dari panduan perawatan lokal Omni karena provider AI sedang offline.)_`;
+    options?.onEvent?.({ type: "delta", delta: guideReply });
+    return {
+      ok: true,
+      message: guideReply,
+      provider: "local",
+      model: "omni-care-guide",
+      latencyMs: Date.now() - startedAll,
+      fallbackUsed: true,
+    };
   }
 
   return {

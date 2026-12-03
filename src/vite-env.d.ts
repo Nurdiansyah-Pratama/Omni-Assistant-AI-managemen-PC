@@ -2,6 +2,7 @@
 
 import type {
   AiProvider,
+  OllamaLocalStatus,
   ProviderTestResult,
   ScreenAnalysis,
   VisionMode,
@@ -20,6 +21,8 @@ import type {
   CreateScheduledTaskInput,
   FanMode,
   InstalledAppEntry,
+  LaptopHealthReport,
+  MaintenanceItemId,
   MemoryCleanupResult,
   PendingApproval,
   SamsungMode,
@@ -154,6 +157,13 @@ declare global {
       onApprovalsChanged: (
         callback: (items: PendingApproval[]) => void,
       ) => () => void;
+      getLaptopHealthReport: (force?: boolean) => Promise<LaptopHealthReport>;
+      markMaintenanceDone: (input: {
+        itemId: MaintenanceItemId;
+        note?: string;
+      }) => Promise<LaptopHealthReport>;
+      detectOllama: (baseUrl?: string) => Promise<OllamaLocalStatus>;
+      startOllama: (baseUrl?: string) => Promise<OllamaLocalStatus>;
     };
   }
 }

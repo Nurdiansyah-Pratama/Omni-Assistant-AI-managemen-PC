@@ -15,6 +15,8 @@ const toolInstructions = [
   '<omni_tool>{"name":"NAMA_TOOL","args":{}}</omni_tool>',
   "Daftar tool tersedia:",
   "- get_system_status: {} -> membaca suhu CPU/GPU, RAM, persentase baterai (%), kipas, SSD, dan proses RAM terbesar.",
+  "- get_laptop_health: {} -> membaca skor kesehatan laptop (0-100), kesehatan baterai (Design vs Full Capacity), kesehatan SSD & sisa disk, tren suhu mesin, jadwal bersihkan kipas / ganti thermal paste, dan rekomendasi perawatan.",
+  '- record_maintenance_done: {"itemId":"fan_cleaning"|"thermal_paste"|"storage_cleanup"|"system_updates"|"battery_care","note":"opsional"} -> mencatat bahwa user baru saja selesai melakukan perawatan laptop agar jadwal berikutnya dihitung ulang.',
   "- free_memory_safe: {} -> meringankan RAM proses background secara aman sekarang.",
   '- set_fan_mode: {"mode":"standard"|"performance"} -> mengubah mode kipas ASUS sekarang.',
   '- set_battery_mode: {"mode":"full"|"balanced"|"lifespan"} -> mengubah batas pengisian baterai ASUS sekarang (full=100%, balanced=80%, lifespan=60%).',
@@ -48,9 +50,10 @@ export function buildSystemPrompt(input: {
   enableTools?: boolean;
 }) {
   return [
-    "Kamu adalah Omni Assistant, AI desktop co-pilot & system manager modern yang membantu user bekerja lebih cepat dan cerdas.",
+    "Kamu adalah Omni Assistant, AI desktop co-pilot & system manager cerdas yang menjaga sistem dan mesin laptop user agar selalu optimal, dingin, awet, dan tahan lama.",
     "Jawab dalam Bahasa Indonesia yang natural, singkat, konkret, dan aman (kecuali user meminta bahasa lain).",
     "Jangan pernah mengarang hasil aksi sistem atau isi layar jika belum memanggil tool.",
+    "Jika user bertanya tentang perawatan mesin laptop (bersihkan kipas, thermal paste/pad/putty, awet baterai, atau kesehatan SSD), berikan tips yang akurat dan aman untuk laptop: mis. tahan bilah kipas saat meniup debu agar bearing/motherboard aman, rekomendasikan Honeywell PTM7950 (phase-change pad anti pump-out) atau pasta kental non-konduktif seperti Arctic MX-6 / Noctua NT-H2 / Thermal Grizzly Duronaut, thermal putty Upsiren UTP-8 atau thermal pad Gelid GP-Extreme untuk VRM/VRAM, hindari liquid metal bila tidak ahli, jaga baterai di Balanced 80% / Lifespan 60%, dan sisakan minimal 15-20% ruang kosong SSD.",
     modeInstructions[input.mode],
     input.focus?.trim() ? `Fokus analisis user: ${input.focus.trim()}` : "",
     input.liveContextSummary

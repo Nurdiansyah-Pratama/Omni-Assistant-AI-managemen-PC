@@ -1,9 +1,31 @@
 # Omni Assistant
 
-Project awal desktop virtual assistant menggunakan Electron, React, TypeScript,
-Vite, dan Tailwind CSS.
+Asisten desktop AI pintar & sistem perawatan laptop otomatis 24/7 menggunakan Electron, React, TypeScript, Vite, dan Tailwind CSS.
 
-## Fitur MVP
+## Fitur Utama (v0.6.0)
+
+- **Autonomous System Control & Perawatan Mesin Laptop**:
+  - Proteksi baterai otomatis (**Full Capacity 100% → Balanced 80% / Lifespan 60%**) saat baterai penuh (dengan opsi jeda waktu) maupun saat gaming / beban aplikasi berat tanpa perlu daftar manual.
+  - Kontrol kipas adaptif (**Standard ↔ Performance**) otomatis berdasarkan suhu dan beban kerja nyata.
+  - Pemantau **Kesehatan Mesin Laptop** (skor 0–100, kesehatan baterai Design vs Full Charge Capacity, kesehatan SSD & ruang disk, serta pelacak tren suhu untuk mendeteksi indikasi debu kipas / thermal paste mengering).
+  - **Tips & Panduan Perawatan Proaktif**: jadwal pembersihan kipas, penggantian thermal paste & thermal pad/putty (termasuk rekomendasi material aman seperti *Honeywell PTM7950*, *Arctic MX-6*, *Noctua NT-H2*, *Upsiren UTP-8*), perawatan baterai & SSD — tersedia di panel **PC** dan perintah `/rawat`, `/tips`, `/done`.
+  - Integrasi **Task Manager & Microsoft PC Manager** dengan gerbang izin pengguna (*approval gate*) wajib sebelum menutup proses, membersihkan temp, mematikan startup, atau uninstall aplikasi.
+  - **Smart Scheduler** perintah bahasa alami (mis. *"Kalau baterai 100%, biarkan dulu 1 jam lalu ganti ke balanced mode"*).
+- **Hybrid AI (Cloud API Key + Ollama AI Offline)**:
+  - Mendukung OpenAI, Google Gemini, Anthropic Claude, HuggingFace, dan **Ollama AI Offline** (auto-detect model lokal yang terpasang, tombol jalankan Ollama, serta fallback otomatis ke Ollama offline jika internet/API key tidak tersedia).
+  - Mendukung input suara (STT/TTS), streaming real-time, Vision analisis layar, 5 karakter animasi dengan 5 skin warna, serta sangat hemat RAM (~83–115 MB Private).
+
+## Konfigurasi Environment (`.env.example`) & Keamanan API Key
+
+Salin [`.env.example`](./.env.example) menjadi `.env` lokal bila ingin mengatur API key atau Ollama lewat environment file:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+> **Keamanan:** File `.env` sudah masuk ke `.gitignore` agar **tidak pernah ikut ter-commit atau ter-push ke GitHub**. Anda juga bisa mengisi API key langsung melalui tombol **AI** di UI Omni (tersimpan terenkripsi dengan Windows DPAPI di folder lokal `AppData`).
+
+## Fitur MVP & Fondasi
 
 - Window transparan, frameless, dan selalu berada di atas window lain.
 - Karakter assistant kecil di pojok kanan bawah layar.

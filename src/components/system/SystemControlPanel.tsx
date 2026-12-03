@@ -4,6 +4,8 @@ import type {
   BatteryMode,
   FanMode,
   InstalledAppEntry,
+  LaptopHealthReport,
+  MaintenanceItemId,
   SamsungMode,
   ScheduledTask,
   SystemStatus,
@@ -48,8 +50,35 @@ export function SystemControlPanel({
   const [appQuery, setAppQuery] = useState("");
   const [installedApps, setInstalledApps] = useState<InstalledAppEntry[]>([]);
   const [pcmFeedback, setPcmFeedback] = useState("");
+  const [careReport, setCareReport] = useState<LaptopHealthReport | null>(null);
+  const [careLoading, setCareLoading] = useState(false);
+  const [careTab, setCareTab] = useState<"tips" | "schedule" | "guides">("tips");
 
   useEffect(() => setDraft(settings), [settings]);
+
+  const loadCareReport = useCallback(async (force = false) => {
+    if (!window.assistant?.getLaptopHealthReport) return;
+    setCareLoading(true);
+    try {
+      setCareReport(await window.assistant.getLaptopHealthReport(force));
+    } finally {
+      setCareLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCareReport(false);
+  }, [loadCareReport]);
+
+  const handleMarkCareDone = async (itemId: MaintenanceItemId) => {
+    if (!window.assistant?.markMaintenanceDone) return;
+    setCareLoading(true);
+    try {
+      setCareReport(await window.assistant.markMaintenanceDone({ itemId }));
+    } finally {
+      setCareLoading(false);
+    }
+  };
 
   const loadTaskManager = useCallback(async (force = false) => {
     if (!window.assistant?.getTaskManagerSnapshot) return;
@@ -257,6 +286,185 @@ export function SystemControlPanel({
           }
           detail={status?.workloadSummary ?? "Mendeteksi otomatis..."}
         />
+      </div>
+
+      {/* Autonomous Laptop Health & Hardware Care Advisor */}
+      <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Perawatan Mesin &amp; Kesehatan Laptop
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {careReport
+                ? `Skor ${careReport.overallScore}/100 (${careReport.grade}) · Baterai ${careReport.batteryHealth.healthPercent ?? "?"}% · ${careReport.drives[0]?.name ?? "Disk OK"}`
+                : "Membaca kesehatan baterai, SSD & tren suhu..."}
+            </p>
+          </div>
+          <div className="flex items-center gap-1">
+            {careReport && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                  careReport.overallScore >= 85
+                    ? "bg-emerald-100 text-emerald-700"
+                    : careReport.overallScore >= 70
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-red-100 text-red-700"
+                }`}
+              >
+                {careReport.overallScore}/100
+              </span>
+            )}
+            <button
+              type="button"
+              disabled={careLoading}
+              onClick={() => void loadCareReport(true)}
+              className="rounded-lg border border-emerald-200 bg-white px-2 py-0.5 text-[9px] font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+            >
+              {careLoading ? "..." : "Cek"}
+            </button>
+          </div>
+        </div>
+
+        {careReport && (
+          <>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              <div className="rounded-lg bg-white p-2 text-[10px]">
+                <span className="block text-[9px] text-slate-400">
+                  Kesehatan Baterai
+                </span>
+                <strong className="text-slate-800">
+                  {careReport.batteryHealth.healthPercent !== null
+                    ? `${careReport.batteryHealth.healthPercent}%`
+                    : "Tidak terbaca"}
+                </strong>
+                {careReport.batteryHealth.fullChargeCapacityMwh &&
+                  careReport.batteryHealth.designCapacityMwh && (
+                    <span className="block text-[9px] text-slate-500">
+                      {(careReport.batteryHealth.fullChargeCapacityMwh / 1000).toFixed(1)} /{" "}
+                      {(careReport.batteryHealth.designCapacityMwh / 1000).toFixed(1)} Wh
+                    </span>
+                  )}
+              </div>
+              <div className="rounded-lg bg-white p-2 text-[10px]">
+                <span className="block text-[9px] text-slate-400">
+                  Kesehatan SSD &amp; C:
+                </span>
+                <strong className="text-slate-800">
+                  {careReport.drives[0]?.healthStatus ?? "Healthy"}
+                </strong>
+                {careReport.volumes[0] && (
+                  <span className="block text-[9px] text-slate-500">
+                    {careReport.volumes[0].drive} bebas {careReport.volumes[0].freeGb} GB (
+                    {careReport.volumes[0].freePercent}%)
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-2 grid grid-cols-3 gap-1">
+              {[
+                { id: "tips" as const, label: "Tips Aktif" },
+                { id: "schedule" as const, label: "Jadwal Rawat" },
+                { id: "guides" as const, label: "Paste & Kipas" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCareTab(tab.id)}
+                  className={`rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                    careTab === tab.id
+                      ? "bg-emerald-700 text-white"
+                      : "bg-white text-slate-600 hover:bg-emerald-100/60"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {careTab === "tips" && (
+              <div className="mt-2 space-y-1.5">
+                <p className="rounded-lg bg-white px-2 py-1.5 text-[10px] text-slate-600">
+                  <strong className="text-slate-800">Thermal:</strong>{" "}
+                  {careReport.thermal.thermalDiagnosis}
+                </p>
+                {careReport.activeTips.map((tip) => (
+                  <div
+                    key={tip.id}
+                    className={`rounded-lg border p-2 text-[10px] ${
+                      tip.severity === "action"
+                        ? "border-red-200 bg-red-50/70"
+                        : tip.severity === "warn"
+                          ? "border-amber-200 bg-amber-50/70"
+                          : "border-emerald-100 bg-white"
+                    }`}
+                  >
+                    <p className="font-semibold text-slate-800">{tip.title}</p>
+                    <p className="mt-0.5 text-[9px] text-slate-600">
+                      {tip.summary}
+                    </p>
+                    <p className="mt-0.5 text-[9px] text-slate-500">
+                      {tip.details}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {careTab === "schedule" && (
+              <div className="mt-2 space-y-1.5">
+                {careReport.maintenance.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-2 rounded-lg bg-white p-2 text-[10px]"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-800">
+                        {item.status === "urgent"
+                          ? "🔴 "
+                          : item.status === "due"
+                            ? "🟠 "
+                            : item.status === "due_soon"
+                              ? "🟡 "
+                              : "🟢 "}
+                        {item.title}
+                      </p>
+                      <p className="text-[9px] text-slate-500">{item.reason}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={careLoading}
+                      onClick={() => void handleMarkCareDone(item.id)}
+                      className="shrink-0 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      Sudah
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {careTab === "guides" && (
+              <div className="mt-2 max-h-48 space-y-1.5 overflow-y-auto pr-0.5">
+                {careReport.guides.map((guide) => (
+                  <div
+                    key={guide.id}
+                    className="rounded-lg bg-white p-2 text-[10px]"
+                  >
+                    <p className="font-semibold text-slate-800">{guide.title}</p>
+                    <p className="text-[9px] text-slate-500">{guide.subtitle}</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-3.5 text-[9px] text-slate-600">
+                      {guide.bullets.map((bullet, idx) => (
+                        <li key={idx}>{bullet}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Smart Conditional & Delayed Tasks ("Bisa Disuruh") */}

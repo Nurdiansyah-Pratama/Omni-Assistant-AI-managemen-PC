@@ -84,6 +84,14 @@ import {
   runSafePcBoost,
   type ApprovalActionType,
 } from "./pc_manager_bridge";
+import { loadLocalEnvOnce } from "./env_loader";
+import {
+  flushLaptopCareSync,
+  getLaptopHealthReport,
+  markMaintenanceDone,
+  type MaintenanceItemId,
+} from "./laptop_care";
+import { detectOllamaStatus, startOllamaService } from "./ai/ollama_provider";
 
 const COMPACT_SIZE = { width: 280, height: 220 };
 const EXPANDED_SIZE = { width: 430, height: 640 };
@@ -412,6 +420,7 @@ if (gotSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    loadLocalEnvOnce();
     initializeSystemControl();
     initializeDashboardAutomation();
     initializeLocalApiServer();
@@ -672,6 +681,21 @@ if (gotSingleInstanceLock) {
       rejectPendingAction(id),
     );
 
+    ipcMain.handle("care:get-report", (_event, force?: boolean) =>
+      getLaptopHealthReport(Boolean(force)),
+    );
+    ipcMain.handle(
+      "care:mark-done",
+      (_event, input: { itemId: MaintenanceItemId; note?: string }) =>
+        markMaintenanceDone(input.itemId, input.note),
+    );
+    ipcMain.handle("ollama:detect", (_event, baseUrl?: string) =>
+      detectOllamaStatus(baseUrl),
+    );
+    ipcMain.handle("ollama:start", (_event, baseUrl?: string) =>
+      startOllamaService(baseUrl),
+    );
+
     createAssistantWindow();
     createSystemTray();
     registerGlobalShortcuts();
@@ -688,6 +712,7 @@ if (gotSingleInstanceLock) {
     globalShortcut.unregisterAll();
     stopTaskScheduler();
     flushMemorySync();
+    flushLaptopCareSync();
     stopLocalApiServer();
     tray?.destroy();
     tray = null;
@@ -697,6 +722,7 @@ if (gotSingleInstanceLock) {
     if (process.platform !== "darwin") {
       stopTaskScheduler();
       flushMemorySync();
+      flushLaptopCareSync();
       stopLocalApiServer();
       app.quit();
     }
