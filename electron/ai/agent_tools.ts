@@ -1370,7 +1370,7 @@ export async function tryHandleDirectChatSystemControl(
       text,
     );
   if (mentionsBatteryContext) {
-    if (/\b(full\s*capacity|mode\s*full|cas\s*penuh|penuh\s*dulu|baterai\s*(?:ke\s*)?full|100\s*%)\b/.test(text)) {
+    if (/\b(full\s*capacity|mode\s*full|cas\s*(?:penuh|full)|charge\s*(?:penuh|full)|ngecas\s*(?:penuh|full)|penuh\s*dulu|baterai\s*(?:ke\s*)?full|100\s*%)\b/.test(text)) {
       targetBattery = "full";
     } else if (/\b(balanced|seimbang|80\s*%)\b/.test(text)) {
       targetBattery = "balanced";
