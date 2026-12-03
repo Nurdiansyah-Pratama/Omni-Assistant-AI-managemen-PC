@@ -89,15 +89,21 @@ const COMPACT_SIZE = { width: 280, height: 220 };
 const EXPANDED_SIZE = { width: 430, height: 640 };
 const SCREEN_MARGIN = 16;
 
-// Optimasi performa grafis GPU dan batas memori V8 / Chromium agar ringan saat berjalan
-app.commandLine.appendSwitch("enable-gpu-rasterization");
-app.commandLine.appendSwitch("enable-zero-copy");
-app.commandLine.appendSwitch("js-flags", "--max-old-space-size=192");
+// Optimasi performa & efisiensi RAM Electron/Chromium (hemat memori saat idle & aktif)
+// Nonaktifkan proses akselerasi GPU D3D/ANGLE yang memakan ~125-160 MB RAM hanya untuk widget 280x220
+app.disableHardwareAcceleration();
+app.commandLine.appendSwitch(
+  "js-flags",
+  "--max-old-space-size=64 --optimize-for-size",
+);
 app.commandLine.appendSwitch("renderer-process-limit", "1");
 app.commandLine.appendSwitch("disk-cache-size", "1048576");
+app.commandLine.appendSwitch("media-cache-size", "1048576");
+app.commandLine.appendSwitch("v8-cache-options", "none");
+app.commandLine.appendSwitch("disable-http-cache");
 app.commandLine.appendSwitch(
   "disable-features",
-  "MediaRouter,OptimizationHints,Translate",
+  "MediaRouter,OptimizationHints,Translate,AutofillServerCommunication,CalculateNativeWinOcclusion,SpareRendererForSitePerProcess,BackForwardCache",
 );
 
 // Prevent duplicate instances and port 17878 collisions
@@ -188,6 +194,11 @@ function resizeAssistantWindow(expanded: boolean) {
     : clampToDisplay(compactBounds, size);
 
   assistantWindow.setBounds({ ...size, ...position }, true);
+  if (!expanded) {
+    // Release transient Chromium caches when returning to compact idle widget
+    void assistantWindow.webContents.session.clearCache().catch(() => {});
+    void assistantWindow.webContents.session.clearCodeCaches({}).catch(() => {});
+  }
 }
 
 function sendQuickActionToRenderer(action: {

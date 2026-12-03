@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { ChatMessage } from "../../types/chat";
 import type { AssistantTheme } from "../../types/assistantTheme";
 import type { AssistantCharacterId } from "../../config/assistantCharacters";
@@ -9,15 +9,32 @@ import type {
   VisionSettings,
   VisionSettingsInput,
 } from "../../types/vision";
-import { CharacterPickerPanel } from "../assistant/CharacterPickerPanel";
 import { ScreenAnalysisControls } from "../vision/ScreenAnalysisControls";
-import { VisionSettingsPanel } from "../vision/VisionSettingsPanel";
 import { ApprovalBanner } from "../system/ApprovalBanner";
-import { SystemControlPanel } from "../system/SystemControlPanel";
-import { DashboardPanel } from "../dashboard_ui/DashboardPanel";
 import { ChatHeader } from "./ChatHeader";
 import { ChatInput } from "./ChatInput";
 import { MessageList } from "./MessageList";
+
+const CharacterPickerPanel = lazy(() =>
+  import("../assistant/CharacterPickerPanel").then((m) => ({
+    default: m.CharacterPickerPanel,
+  })),
+);
+const VisionSettingsPanel = lazy(() =>
+  import("../vision/VisionSettingsPanel").then((m) => ({
+    default: m.VisionSettingsPanel,
+  })),
+);
+const SystemControlPanel = lazy(() =>
+  import("../system/SystemControlPanel").then((m) => ({
+    default: m.SystemControlPanel,
+  })),
+);
+const DashboardPanel = lazy(() =>
+  import("../dashboard_ui/DashboardPanel").then((m) => ({
+    default: m.DashboardPanel,
+  })),
+);
 import type {
   AutomationSettings,
   BatteryMode,
@@ -137,7 +154,7 @@ export function ChatPanel({
   const [analysisFocus, setAnalysisFocus] = useState("");
 
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl border border-white/70 bg-white/95 shadow-panel backdrop-blur-xl">
+    <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white/95 shadow-panel">
       <ChatHeader
         onClose={onClose}
         onQuit={onQuit}
@@ -177,54 +194,56 @@ export function ChatPanel({
         onToggleAutoSpeak={onToggleAutoSpeak}
         onClearChat={onClearChat}
       />
-      {showCharacterPicker && (
-        <CharacterPickerPanel
-          selectedCharacterId={selectedCharacterId}
-          onSelectCharacter={onSelectCharacter}
-          theme={theme}
-          selectedThemeId={selectedThemeId}
-          onSelectTheme={onSelectTheme}
-          onClose={() => setShowCharacterPicker(false)}
-        />
-      )}
-      {showVisionSettings && (
-        <VisionSettingsPanel
-          settings={visionSettings}
-          onSave={onSaveVisionSettings}
-          onRemoveApiKey={onRemoveProviderApiKey}
-          onTestProvider={onTestProvider}
-          onClose={() => setShowVisionSettings(false)}
-        />
-      )}
-      {showSystemControl && (
-        <SystemControlPanel
-          status={systemStatus}
-          settings={automationSettings}
-          isBusy={isSystemBusy}
-          error={systemError}
-          onSaveSettings={onSaveAutomationSettings}
-          onSetFanMode={onSetFanMode}
-          onSetBatteryMode={onSetBatteryMode}
-          onFreeUpMemory={onFreeUpMemory}
-          onOpenMyAsus={onOpenMyAsus}
-          onSetSamsungMode={onSetSamsungMode}
-          onOpenSamsungMagician={onOpenSamsungMagician}
-          onClose={() => setShowSystemControl(false)}
-        />
-      )}
-      {showDashboard && (
-        <DashboardPanel
-          snapshot={dashboardSnapshot}
-          error={dashboardError}
-          isBusy={isDashboardBusy}
-          onUpdateSafety={onUpdateDashboardSafety}
-          onSetManualProfile={onSetManualProfile}
-          onExportMemory={onExportMemory}
-          onImportMemory={onImportMemory}
-          onForgetMemory={onForgetMemory}
-          onClose={() => setShowDashboard(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showCharacterPicker && (
+          <CharacterPickerPanel
+            selectedCharacterId={selectedCharacterId}
+            onSelectCharacter={onSelectCharacter}
+            theme={theme}
+            selectedThemeId={selectedThemeId}
+            onSelectTheme={onSelectTheme}
+            onClose={() => setShowCharacterPicker(false)}
+          />
+        )}
+        {showVisionSettings && (
+          <VisionSettingsPanel
+            settings={visionSettings}
+            onSave={onSaveVisionSettings}
+            onRemoveApiKey={onRemoveProviderApiKey}
+            onTestProvider={onTestProvider}
+            onClose={() => setShowVisionSettings(false)}
+          />
+        )}
+        {showSystemControl && (
+          <SystemControlPanel
+            status={systemStatus}
+            settings={automationSettings}
+            isBusy={isSystemBusy}
+            error={systemError}
+            onSaveSettings={onSaveAutomationSettings}
+            onSetFanMode={onSetFanMode}
+            onSetBatteryMode={onSetBatteryMode}
+            onFreeUpMemory={onFreeUpMemory}
+            onOpenMyAsus={onOpenMyAsus}
+            onSetSamsungMode={onSetSamsungMode}
+            onOpenSamsungMagician={onOpenSamsungMagician}
+            onClose={() => setShowSystemControl(false)}
+          />
+        )}
+        {showDashboard && (
+          <DashboardPanel
+            snapshot={dashboardSnapshot}
+            error={dashboardError}
+            isBusy={isDashboardBusy}
+            onUpdateSafety={onUpdateDashboardSafety}
+            onSetManualProfile={onSetManualProfile}
+            onExportMemory={onExportMemory}
+            onImportMemory={onImportMemory}
+            onForgetMemory={onForgetMemory}
+            onClose={() => setShowDashboard(false)}
+          />
+        )}
+      </Suspense>
       <ApprovalBanner
         approvals={pendingApprovals}
         onApprove={onApproveAction}

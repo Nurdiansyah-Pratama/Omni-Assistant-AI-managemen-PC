@@ -42,7 +42,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
             strokeWidth="5"
             strokeLinejoin="round"
           />
-          <circle cx="38" cy="16" r="3.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="38" cy="16" r="3.5" fill="var(--robot-glow)" />
         </g>
         <g className="omni-robot-antenna-right">
           <path
@@ -52,7 +52,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
             strokeWidth="5"
             strokeLinejoin="round"
           />
-          <circle cx="142" cy="16" r="3.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="142" cy="16" r="3.5" fill="var(--robot-glow)" />
         </g>
 
         {/* Head Shell */}
@@ -98,7 +98,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
             stroke="var(--robot-glow)"
             strokeWidth="2.5"
             strokeLinecap="round"
-            filter={`url(#${ids.glow})`}
+           
             opacity="0"
           />
         </g>
@@ -109,7 +109,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
             <path
               d="M58 82c12-11 25-10 32 1-8 18-23 20-34 8Z"
               fill={`url(#${ids.visor})`}
-              filter={`url(#${ids.glow})`}
+             
             />
             <circle className="omni-robot-pupil-left" cx="74" cy="86" r="2.5" fill="#ffffff" />
           </g>
@@ -117,7 +117,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
             <path
               d="M122 82c-12-11-25-10-32 1 8 18 23 20 34 8Z"
               fill={`url(#${ids.visor})`}
-              filter={`url(#${ids.glow})`}
+             
             />
             <circle className="omni-robot-pupil-right" cx="106" cy="86" r="2.5" fill="#ffffff" />
           </g>
@@ -128,7 +128,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
           className="omni-robot-forehead"
           d="M76 51h28l-4 8H80Z"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
 
         {/* Ear Ornaments */}
@@ -169,7 +169,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
           cy="151"
           r="7"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
         <path d="M65 169h50l-7 29H72Z" fill="#0f172a" stroke="#334155" strokeWidth="3" />
         <g className="omni-robot-chest-lights">
@@ -193,7 +193,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-left">
           <circle cx="25" cy="202" r="13" fill="#1e293b" stroke="#020617" strokeWidth="5" />
-          <circle cx="25" cy="202" r="4.5" fill="var(--robot-glow)" opacity="0.85" filter={`url(#${ids.glow})`} />
+          <circle cx="25" cy="202" r="4.5" fill="var(--robot-glow)" opacity="0.85" />
         </g>
       </g>
 
@@ -211,7 +211,7 @@ function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-right">
           <circle cx="155" cy="202" r="13" fill="#1e293b" stroke="#020617" strokeWidth="5" />
-          <circle cx="155" cy="202" r="4.5" fill="var(--robot-glow)" opacity="0.85" filter={`url(#${ids.glow})`} />
+          <circle cx="155" cy="202" r="4.5" fill="var(--robot-glow)" opacity="0.85" />
         </g>
       </g>
 
@@ -265,7 +265,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
           strokeWidth="5"
           strokeLinecap="round"
         />
-        <circle cx="168" cy="134" r="5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+        <circle cx="168" cy="134" r="5" fill="var(--robot-glow)" />
       </g>
 
       {/* Head Group */}
@@ -283,7 +283,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
             d="M47 59 L39 30 L66 49 Z"
             fill="var(--robot-glow)"
             opacity="0.92"
-            filter={`url(#${ids.glow})`}
+           
           />
         </g>
 
@@ -300,7 +300,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
             d="M133 59 L141 30 L114 49 Z"
             fill="var(--robot-glow)"
             opacity="0.92"
-            filter={`url(#${ids.glow})`}
+           
           />
         </g>
 
@@ -353,7 +353,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
             stroke="var(--robot-glow)"
             strokeWidth="2.5"
             strokeLinecap="round"
-            filter={`url(#${ids.glow})`}
+           
             opacity="0"
           />
         </g>
@@ -361,12 +361,12 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
         {/* Cute Expressive Cat Eyes */}
         <g className="omni-robot-eyes">
           <g className="omni-robot-eye-left">
-            <ellipse cx="70" cy="85" rx="12" ry="13.5" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <ellipse cx="70" cy="85" rx="12" ry="13.5" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-left" cx="73" cy="81" r="3.5" fill="#ffffff" />
             <circle cx="65" cy="91" r="1.6" fill="#ffffff" opacity="0.7" />
           </g>
           <g className="omni-robot-eye-right">
-            <ellipse cx="110" cy="85" rx="12" ry="13.5" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <ellipse cx="110" cy="85" rx="12" ry="13.5" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-right" cx="113" cy="81" r="3.5" fill="#ffffff" />
             <circle cx="105" cy="91" r="1.6" fill="#ffffff" opacity="0.7" />
           </g>
@@ -387,7 +387,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
           className="omni-robot-forehead"
           points="90,48 97,55 90,61 83,55"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
       </g>
 
@@ -422,7 +422,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
           cy="145"
           r="6.5"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
 
         {/* Belly Accent Stripes */}
@@ -446,7 +446,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-left">
           <circle cx="28" cy="197" r="13.5" fill="#1e293b" stroke="#020617" strokeWidth="5" />
-          <circle cx="28" cy="199" r="4.2" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="28" cy="199" r="4.2" fill="var(--robot-glow)" />
           <circle cx="22" cy="192" r="2" fill="var(--robot-glow)" />
           <circle cx="28" cy="190" r="2" fill="var(--robot-glow)" />
           <circle cx="34" cy="192" r="2" fill="var(--robot-glow)" />
@@ -467,7 +467,7 @@ function CyberNekoCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-right">
           <circle cx="152" cy="197" r="13.5" fill="#1e293b" stroke="#020617" strokeWidth="5" />
-          <circle cx="152" cy="199" r="4.2" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="152" cy="199" r="4.2" fill="var(--robot-glow)" />
           <circle cx="146" cy="192" r="2" fill="var(--robot-glow)" />
           <circle cx="152" cy="190" r="2" fill="var(--robot-glow)" />
           <circle cx="158" cy="192" r="2" fill="var(--robot-glow)" />
@@ -511,8 +511,8 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
       {/* Space Jetpack behind torso */}
       <g className="omni-robot-body">
         <rect x="47" y="128" width="86" height="58" rx="16" fill="#1e293b" stroke="#020617" strokeWidth="5.5" />
-        <ellipse cx="62" cy="190" rx="8" ry="5" fill="var(--robot-glow)" opacity="0.7" filter={`url(#${ids.glow})`} />
-        <ellipse cx="118" cy="190" rx="8" ry="5" fill="var(--robot-glow)" opacity="0.7" filter={`url(#${ids.glow})`} />
+        <ellipse cx="62" cy="190" rx="8" ry="5" fill="var(--robot-glow)" opacity="0.7" />
+        <ellipse cx="118" cy="190" rx="8" ry="5" fill="var(--robot-glow)" opacity="0.7" />
       </g>
 
       {/* Astronaut Bubble Helmet Head */}
@@ -522,13 +522,13 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
           <line x1="50" y1="48" x2="36" y2="20" stroke="#020617" strokeWidth="5.5" strokeLinecap="round" />
           <line x1="50" y1="48" x2="36" y2="20" stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round" />
           <circle cx="35" cy="17" r="6" fill="var(--robot-accent)" stroke="#020617" strokeWidth="3" />
-          <circle cx="35" cy="17" r="2.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="35" cy="17" r="2.5" fill="var(--robot-glow)" />
         </g>
         <g className="omni-robot-antenna-right">
           <line x1="130" y1="48" x2="144" y2="20" stroke="#020617" strokeWidth="5.5" strokeLinecap="round" />
           <line x1="130" y1="48" x2="144" y2="20" stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round" />
           <circle cx="145" cy="17" r="6" fill="var(--robot-accent)" stroke="#020617" strokeWidth="3" />
-          <circle cx="145" cy="17" r="2.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="145" cy="17" r="2.5" fill="var(--robot-glow)" />
         </g>
 
         {/* Helmet Ear Comms Pods */}
@@ -586,7 +586,7 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
             stroke="var(--robot-glow)"
             strokeWidth="2.5"
             strokeLinecap="round"
-            filter={`url(#${ids.glow})`}
+           
             opacity="0"
           />
         </g>
@@ -594,11 +594,11 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
         {/* Adorable Round Glowing Space Eyes */}
         <g className="omni-robot-eyes">
           <g className="omni-robot-eye-left">
-            <circle cx="71" cy="83" r="11.5" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <circle cx="71" cy="83" r="11.5" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-left" cx="74" cy="79" r="3.6" fill="#ffffff" />
           </g>
           <g className="omni-robot-eye-right">
-            <circle cx="109" cy="83" r="11.5" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <circle cx="109" cy="83" r="11.5" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-right" cx="112" cy="79" r="3.6" fill="#ffffff" />
           </g>
         </g>
@@ -621,7 +621,7 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
           height="7"
           rx="3.5"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
       </g>
 
@@ -660,7 +660,7 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
           cy="155"
           r="5.5"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
 
         {/* Telemetry Status Lights */}
@@ -685,7 +685,7 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-left">
           <circle cx="29" cy="197" r="13.5" fill="var(--robot-accent)" stroke="#020617" strokeWidth="5" />
-          <circle cx="29" cy="197" r="4.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="29" cy="197" r="4.5" fill="var(--robot-glow)" />
         </g>
       </g>
 
@@ -702,7 +702,7 @@ function AstroBotCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-right">
           <circle cx="151" cy="197" r="13.5" fill="var(--robot-accent)" stroke="#020617" strokeWidth="5" />
-          <circle cx="151" cy="197" r="4.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="151" cy="197" r="4.5" fill="var(--robot-glow)" />
         </g>
       </g>
 
@@ -739,7 +739,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
             strokeWidth="5"
             strokeLinejoin="round"
           />
-          <path d="M35 32 L54 48 L45 53 Z" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <path d="M35 32 L54 48 L45 53 Z" fill="var(--robot-glow)" />
         </g>
         <g className="omni-robot-antenna-right">
           <path
@@ -749,7 +749,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
             strokeWidth="5"
             strokeLinejoin="round"
           />
-          <path d="M145 32 L126 48 L135 53 Z" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <path d="M145 32 L126 48 L135 53 Z" fill="var(--robot-glow)" />
         </g>
 
         {/* Rounded Owl Cranium */}
@@ -783,7 +783,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
             stroke="var(--robot-glow)"
             strokeWidth="2.5"
             strokeLinecap="round"
-            filter={`url(#${ids.glow})`}
+           
             opacity="0"
           />
         </g>
@@ -792,12 +792,12 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
         <g className="omni-robot-eyes">
           <g className="omni-robot-eye-left">
             <circle cx="69" cy="83" r="15" fill="none" stroke="var(--robot-accent)" strokeWidth="2.5" opacity="0.7" />
-            <circle cx="69" cy="83" r="11" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <circle cx="69" cy="83" r="11" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-left" cx="72" cy="80" r="3.5" fill="#ffffff" />
           </g>
           <g className="omni-robot-eye-right">
             <circle cx="111" cy="83" r="15" fill="none" stroke="var(--robot-accent)" strokeWidth="2.5" opacity="0.7" />
-            <circle cx="111" cy="83" r="11" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <circle cx="111" cy="83" r="11" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-right" cx="114" cy="80" r="3.5" fill="#ffffff" />
           </g>
         </g>
@@ -820,7 +820,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
           strokeWidth="4"
           strokeLinecap="round"
           strokeLinejoin="round"
-          filter={`url(#${ids.glow})`}
+         
         />
       </g>
 
@@ -853,7 +853,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
           cy="147"
           r="6"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
 
         {/* Cyber Chest Feather Chevrons */}
@@ -883,7 +883,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
             strokeWidth="4.5"
             strokeLinejoin="round"
           />
-          <circle cx="28" cy="197" r="4" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="28" cy="197" r="4" fill="var(--robot-glow)" />
         </g>
       </g>
 
@@ -907,7 +907,7 @@ function CyberOwlCharacter({ ids }: { ids: SvgIds }) {
             strokeWidth="4.5"
             strokeLinejoin="round"
           />
-          <circle cx="152" cy="197" r="4" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="152" cy="197" r="4" fill="var(--robot-glow)" />
         </g>
       </g>
 
@@ -944,7 +944,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
             fill="none"
             stroke="var(--robot-glow)"
             strokeWidth="4"
-            filter={`url(#${ids.glow})`}
+           
           />
         </g>
 
@@ -955,7 +955,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
             fill="var(--robot-glow)"
             stroke="#020617"
             strokeWidth="3.5"
-            filter={`url(#${ids.glow})`}
+           
           />
         </g>
         <g className="omni-robot-antenna-right">
@@ -964,7 +964,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
             fill="var(--robot-glow)"
             stroke="#020617"
             strokeWidth="3.5"
-            filter={`url(#${ids.glow})`}
+           
           />
         </g>
 
@@ -1006,7 +1006,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
             stroke="var(--robot-glow)"
             strokeWidth="2.5"
             strokeLinecap="round"
-            filter={`url(#${ids.glow})`}
+           
             opacity="0"
           />
         </g>
@@ -1014,11 +1014,11 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
         {/* Expressive Joyful Sprite Eyes */}
         <g className="omni-robot-eyes">
           <g className="omni-robot-eye-left">
-            <rect x="61" y="72" width="18" height="22" rx="9" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <rect x="61" y="72" width="18" height="22" rx="9" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-left" cx="72" cy="79" r="3.4" fill="#ffffff" />
           </g>
           <g className="omni-robot-eye-right">
-            <rect x="101" y="72" width="18" height="22" rx="9" fill={`url(#${ids.visor})`} filter={`url(#${ids.glow})`} />
+            <rect x="101" y="72" width="18" height="22" rx="9" fill={`url(#${ids.visor})`} />
             <circle className="omni-robot-pupil-right" cx="112" cy="79" r="3.4" fill="#ffffff" />
           </g>
         </g>
@@ -1049,7 +1049,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
           stroke="var(--robot-glow)"
           strokeWidth="3.5"
           strokeLinecap="round"
-          filter={`url(#${ids.glow})`}
+         
         />
 
         {/* Floating Star-Crystal Core */}
@@ -1068,7 +1068,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
           className="omni-robot-core"
           points="90,149 95,158 90,167 85,158"
           fill="var(--robot-glow)"
-          filter={`url(#${ids.glow})`}
+         
         />
 
         {/* Floating Magic Rune Dots */}
@@ -1093,7 +1093,7 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-left">
           <circle cx="25" cy="186" r="13" fill="#0f172a" stroke="var(--robot-accent)" strokeWidth="4.5" />
-          <circle cx="25" cy="186" r="5.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="25" cy="186" r="5.5" fill="var(--robot-glow)" />
         </g>
       </g>
 
@@ -1110,16 +1110,16 @@ function HoloSpriteCharacter({ ids }: { ids: SvgIds }) {
         </g>
         <g className="omni-hand-right">
           <circle cx="155" cy="186" r="13" fill="#0f172a" stroke="var(--robot-accent)" strokeWidth="4.5" />
-          <circle cx="155" cy="186" r="5.5" fill="var(--robot-glow)" filter={`url(#${ids.glow})`} />
+          <circle cx="155" cy="186" r="5.5" fill="var(--robot-glow)" />
         </g>
       </g>
 
       {/* Subtle Floating Energy Wisps below cloak */}
       <g className="omni-leg-left">
-        <circle cx="72" cy="227" r="4" fill="var(--robot-glow)" opacity="0.7" filter={`url(#${ids.glow})`} />
+        <circle cx="72" cy="227" r="4" fill="var(--robot-glow)" opacity="0.7" />
       </g>
       <g className="omni-leg-right">
-        <circle cx="108" cy="227" r="4" fill="var(--robot-glow)" opacity="0.7" filter={`url(#${ids.glow})`} />
+        <circle cx="108" cy="227" r="4" fill="var(--robot-glow)" opacity="0.7" />
       </g>
     </>
   );
@@ -1155,7 +1155,6 @@ function OmniRobotComponent({
       viewBox="0 0 180 250"
       role="img"
       aria-label={`Karakter ${characterId} dengan warna ${theme.label}`}
-      shapeRendering="geometricPrecision"
       className={`${themeClass} ${animationClass} ${className}`.trim()}
     >
       <defs>
@@ -1190,20 +1189,6 @@ function OmniRobotComponent({
           <stop offset="0%" stopColor="#040d1a" />
           <stop offset="100%" stopColor="#020617" />
         </linearGradient>
-        <filter
-          id={ids.glow}
-          x="-20%"
-          y="-20%"
-          width="140%"
-          height="140%"
-          filterUnits="userSpaceOnUse"
-        >
-          <feGaussianBlur stdDeviation="3" result="blur" />
-          <feMerge>
-            <feMergeNode in="blur" />
-            <feMergeNode in="SourceGraphic" />
-          </feMerge>
-        </filter>
       </defs>
 
       {/* Dynamic Floating Shadow */}

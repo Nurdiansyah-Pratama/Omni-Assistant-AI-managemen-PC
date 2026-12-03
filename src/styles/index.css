@@ -42,25 +42,25 @@ button {
   -webkit-app-region: no-drag;
 }
 
-/* Glow classes for background aura */
+/* Zero-cost Radial Gradient Glow classes (replaces heavy GPU blur-2xl) */
 .omni-character-glow-blue {
-  background-color: #22d3ee;
+  background: radial-gradient(circle, rgba(34, 211, 238, 0.55) 0%, rgba(34, 211, 238, 0.16) 45%, transparent 72%);
 }
 
 .omni-character-glow-yellow {
-  background-color: #fde047;
+  background: radial-gradient(circle, rgba(253, 224, 71, 0.55) 0%, rgba(253, 224, 71, 0.16) 45%, transparent 72%);
 }
 
 .omni-character-glow-violet {
-  background-color: #c084fc;
+  background: radial-gradient(circle, rgba(192, 132, 252, 0.55) 0%, rgba(192, 132, 252, 0.16) 45%, transparent 72%);
 }
 
 .omni-character-glow-red {
-  background-color: #fb7185;
+  background: radial-gradient(circle, rgba(251, 113, 133, 0.55) 0%, rgba(251, 113, 133, 0.16) 45%, transparent 72%);
 }
 
 .omni-character-glow-green {
-  background-color: #4ade80;
+  background: radial-gradient(circle, rgba(74, 222, 128, 0.55) 0%, rgba(74, 222, 128, 0.16) 45%, transparent 72%);
 }
 
 /* Robot Theme Variables */
@@ -94,147 +94,172 @@ button {
   --robot-glow-soft: rgba(74, 222, 128, 0.4);
 }
 
-/* Base GPU Promotion & Smooth Compositing */
+/* Base Smooth Compositing (only promote outer float container, never individual SVG paths) */
 .omni-float {
   animation: omni-float-natural 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
   transform-origin: center bottom;
-  will-change: transform;
-  backface-visibility: hidden;
 }
 
-.omni-robot-animated svg,
-.omni-robot-animated g,
-.omni-robot-animated ellipse,
-.omni-robot-animated path,
-.omni-robot-animated circle,
-.omni-robot-animated rect,
-.omni-robot-animated line {
+.omni-robot-animated .omni-robot-shadow,
+.omni-robot-animated .omni-robot-head,
+.omni-robot-animated .omni-robot-body,
+.omni-robot-animated .omni-robot-eyes,
+.omni-robot-animated .omni-robot-core,
+.omni-robot-animated .omni-robot-core-aura,
+.omni-robot-animated .omni-robot-antenna-left,
+.omni-robot-animated .omni-robot-antenna-right,
+.omni-robot-animated .omni-arm-left,
+.omni-robot-animated .omni-hand-left,
+.omni-robot-animated .omni-arm-right,
+.omni-robot-animated .omni-hand-right,
+.omni-robot-animated .omni-leg-left,
+.omni-robot-animated .omni-leg-right,
+.omni-robot-animated .omni-foot-left,
+.omni-robot-animated .omni-foot-right {
   transform-box: fill-box;
-  backface-visibility: hidden;
 }
 
 /* Dynamic Floating Shadow */
 .omni-robot-animated .omni-robot-shadow {
   transform-origin: center;
   animation: omni-shadow-natural 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  will-change: transform, opacity;
 }
 
 /* Head Natural Micro-motions */
 .omni-robot-animated .omni-robot-head {
   transform-origin: 90px 127px;
   animation: omni-head-natural 9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
-/* Organic Torso Breathing */
+/* Organic Torso Breathing (active on hover & thinking to keep idle RAM/CPU ultra-light) */
 .omni-robot-animated .omni-robot-body {
   transform-origin: 90px 174px;
-  animation: omni-torso-breathe 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  will-change: transform;
+}
+
+.omni-character-button:hover .omni-robot-body,
+.omni-robot-thinking .omni-robot-body {
+  animation: omni-torso-breathe 3.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
 }
 
 /* Expressive Eyes & Natural Double Blink */
 .omni-robot-animated .omni-robot-eyes {
   transform-origin: 90px 86px;
   animation: omni-blink-lively 6.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
-.omni-robot-animated .omni-robot-pupil-left,
-.omni-robot-animated .omni-robot-pupil-right {
-  animation: omni-pupil-gaze 8.5s ease-in-out infinite;
-  will-change: transform;
+.omni-character-button:hover .omni-robot-pupil-left,
+.omni-character-button:hover .omni-robot-pupil-right {
+  animation: omni-pupil-gaze 5s ease-in-out infinite;
 }
 
-/* Reactor Core & Energy Aura */
+/* Reactor Core & Energy Aura (pure opacity/scale — no expensive per-frame drop-shadow blur) */
 .omni-robot-animated .omni-robot-core {
   transform-origin: center;
-  animation: omni-core-glow 2.8s ease-in-out infinite;
-  will-change: transform, opacity;
+}
+
+.omni-character-button:hover .omni-robot-core {
+  animation: omni-core-glow 2.2s ease-in-out infinite;
 }
 
 .omni-robot-animated .omni-robot-core-aura {
   transform-origin: center;
-  animation: omni-core-aura-spin 7s linear infinite, omni-core-aura-pulse 2.8s ease-in-out infinite;
-  will-change: transform, opacity;
+  opacity: 0.7;
 }
 
-/* Forehead Neon Diode */
-.omni-robot-animated .omni-robot-forehead {
-  animation: omni-forehead-glow 4.8s ease-in-out infinite;
-  will-change: opacity;
+.omni-character-button:hover .omni-robot-core-aura {
+  animation: omni-core-aura-spin 5s linear infinite;
 }
 
-/* Chest LED Equalizer Bar */
-.omni-robot-animated .omni-robot-chest-lights {
-  animation: omni-chest-equalizer 2.6s ease-in-out infinite;
-  will-change: opacity;
+/* Forehead Neon Diode & Chest Equalizer (active on hover & thinking) */
+.omni-character-button:hover .omni-robot-forehead,
+.omni-robot-thinking .omni-robot-forehead {
+  animation: omni-forehead-glow 3.2s ease-in-out infinite;
 }
 
-/* Antenna Inertia Spring Physics */
+.omni-character-button:hover .omni-robot-chest-lights,
+.omni-robot-thinking .omni-robot-chest-lights {
+  animation: omni-chest-equalizer 2s ease-in-out infinite;
+}
+
+/* Antenna Inertia Spring Physics (active on hover & thinking) */
 .omni-robot-animated .omni-robot-antenna-left {
   transform-origin: 43px 56px;
-  animation: omni-antenna-spring-left 5.2s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
-  will-change: transform;
 }
 
 .omni-robot-animated .omni-robot-antenna-right {
   transform-origin: 137px 56px;
-  animation: omni-antenna-spring-right 5.6s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
-  will-change: transform;
 }
 
-/* Floating Resting Arms & Articulated Hands */
+.omni-character-button:hover .omni-robot-antenna-left,
+.omni-robot-thinking .omni-robot-antenna-left {
+  animation: omni-antenna-spring-left 0.75s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+}
+
+.omni-character-button:hover .omni-robot-antenna-right,
+.omni-robot-thinking .omni-robot-antenna-right {
+  animation: omni-antenna-spring-right 0.8s cubic-bezier(0.36, 0.07, 0.19, 0.97) infinite;
+}
+
+/* Floating Resting Arms & Articulated Hands (kept expressive even during idle) */
 .omni-robot-animated .omni-arm-left {
   transform-box: fill-box;
   transform-origin: 78% 8%;
   animation: omni-arm-idle-left 9.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
 .omni-robot-animated .omni-hand-left {
   transform-box: fill-box;
   transform-origin: center center;
   animation: omni-hand-idle-left 9.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
 .omni-robot-animated .omni-arm-right {
   transform-box: fill-box;
   transform-origin: 22% 8%;
   animation: omni-arm-idle-right 9.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
 .omni-robot-animated .omni-hand-right {
   transform-box: fill-box;
   transform-origin: center center;
   animation: omni-hand-idle-right 9.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
-/* Hovering Levitation Legs & Feet */
+/* Hovering Levitation Legs & Feet (active on hover & thinking) */
 .omni-robot-animated .omni-leg-left {
   transform-origin: 61px 195px;
-  animation: omni-leg-hover-left 7.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
 .omni-robot-animated .omni-leg-right {
   transform-origin: 119px 195px;
-  animation: omni-leg-hover-right 8.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  will-change: transform;
 }
 
 .omni-robot-animated .omni-foot-left {
   transform-origin: 69px 232px;
-  animation: omni-foot-micro-left 9.4s ease-in-out infinite;
 }
 
 .omni-robot-animated .omni-foot-right {
   transform-origin: 111px 232px;
-  animation: omni-foot-micro-right 9.8s ease-in-out infinite;
+}
+
+.omni-character-button:hover .omni-leg-left,
+.omni-robot-thinking .omni-leg-left {
+  animation: omni-leg-hover-left 4.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.omni-character-button:hover .omni-leg-right,
+.omni-robot-thinking .omni-leg-right {
+  animation: omni-leg-hover-right 4.6s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.omni-character-button:hover .omni-foot-left,
+.omni-robot-thinking .omni-foot-left {
+  animation: omni-foot-micro-left 4.8s ease-in-out infinite;
+}
+
+.omni-character-button:hover .omni-foot-right,
+.omni-robot-thinking .omni-foot-right {
+  animation: omni-foot-micro-right 5.2s ease-in-out infinite;
 }
 
 /* --- INTERACTIVE STATES: HOVER --- */
@@ -244,7 +269,6 @@ button {
 
 .omni-character-button:hover .omni-float {
   animation: omni-float-excited 1.35s cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
-  filter: drop-shadow(0 4px 12px var(--robot-glow-soft));
 }
 
 .omni-character-button:hover .omni-robot-head {
@@ -506,11 +530,9 @@ button {
   0%,
   100% {
     transform: scale(1.05);
-    filter: drop-shadow(0 0 3px var(--robot-glow));
   }
   50% {
     transform: scale(1.12) translateY(-0.5px);
-    filter: drop-shadow(0 0 6px var(--robot-glow));
   }
 }
 
@@ -542,14 +564,12 @@ button {
 @keyframes omni-core-glow {
   0%,
   100% {
-    opacity: 0.82;
+    opacity: 0.78;
     transform: scale(0.92);
-    filter: drop-shadow(0 0 2px var(--robot-glow));
   }
   50% {
     opacity: 1;
-    transform: scale(1.18);
-    filter: drop-shadow(0 0 7px var(--robot-glow));
+    transform: scale(1.14);
   }
 }
 
@@ -579,8 +599,7 @@ button {
   }
   100% {
     opacity: 1;
-    transform: scale(1.3);
-    filter: drop-shadow(0 0 9px var(--robot-glow));
+    transform: scale(1.25);
   }
 }
 
@@ -892,9 +911,7 @@ button {
 
 /* --- SPEECH BUBBLE & UI ANIMATIONS --- */
 .omni-speech-bubble {
-  animation: omni-bubble-enter 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275) both,
-    omni-bubble-float 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  will-change: transform, opacity;
+  animation: omni-bubble-enter 0.35s cubic-bezier(0.175, 0.885, 0.32, 1.275) both;
 }
 
 @keyframes omni-bubble-enter {
@@ -923,7 +940,6 @@ button {
   transform-box: fill-box;
   transform-origin: 10% 85%;
   animation: omni-neko-tail-sway 3.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-  will-change: transform;
 }
 
 .omni-character-button:hover .omni-neko-tail {
@@ -934,7 +950,6 @@ button {
   transform-box: fill-box;
   transform-origin: center;
   animation: omni-sprite-halo-bob 2.8s ease-in-out infinite;
-  will-change: transform;
 }
 
 @keyframes omni-neko-tail-sway {

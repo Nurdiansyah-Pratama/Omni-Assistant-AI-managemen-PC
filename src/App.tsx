@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { AssistantCharacter } from "./components/assistant/AssistantCharacter";
-import { ChatPanel } from "./components/chat/ChatPanel";
 import { useChat } from "./hooks/useChat";
 import { useAssistantTheme } from "./hooks/useAssistantTheme";
 import { useAssistantCharacter } from "./hooks/useAssistantCharacter";
@@ -10,6 +9,10 @@ import type { VisionMode } from "./types/vision";
 import type { PendingApproval } from "./types/systemControl";
 import { useSystemControl } from "./hooks/useSystemControl";
 import { useDashboard } from "./hooks/useDashboard";
+
+const ChatPanel = lazy(() =>
+  import("./components/chat/ChatPanel").then((m) => ({ default: m.ChatPanel })),
+);
 
 export function App() {
   const [isChatOpen, setIsChatOpen] = useState(false);
@@ -27,23 +30,32 @@ export function App() {
   const isChatOpenRef = useRef(isChatOpen);
   isChatOpenRef.current = isChatOpen;
 
+  const { analyzeScreen, showNotification } = assistantTips;
+  const { sendMessage, addAssistantMessage } = chat;
+  const sendMessageRef = useRef(sendMessage);
+  sendMessageRef.current = sendMessage;
+
   const setChatOpen = useCallback((open: boolean) => {
     setIsChatOpen(open);
     window.assistant?.setExpanded(open);
   }, []);
 
+  const handleOpenChat = useCallback(() => {
+    setChatOpen(true);
+  }, [setChatOpen]);
+
   const analyzeScreenFromChat = useCallback(
     async (mode: VisionMode = "general", prompt?: string) => {
       try {
-        const result = await assistantTips.analyzeScreen(mode, prompt);
-        if (result) chat.addAssistantMessage(result.analysis);
+        const result = await analyzeScreen(mode, prompt);
+        if (result) addAssistantMessage(result.analysis);
       } catch {
-        chat.addAssistantMessage(
+        addAssistantMessage(
           "Analisis layar gagal. Periksa API key, model, koneksi internet, dan izin screen capture pada pengaturan AI.",
         );
       }
     },
-    [assistantTips, chat],
+    [analyzeScreen, addAssistantMessage],
   );
 
   // Listen to Global Hotkeys & Tray Quick Actions
@@ -61,45 +73,49 @@ export function App() {
         setChatOpen(true);
         const clip = action.payload?.trim();
         if (clip) {
-          void chat.sendMessage(
+          void sendMessageRef.current(
             `Tolong jelaskan, ringkas, atau bantu saya dengan isi clipboard ini:\n\n${clip}`,
             "general",
           );
         } else {
-          chat.addAssistantMessage(
+          addAssistantMessage(
             "Clipboard saat ini kosong. Salin teks terlebih dahulu lalu tekan `Ctrl+Shift+V`.",
           );
         }
       }
     });
-  }, [analyzeScreenFromChat, chat, setChatOpen]);
+  }, [analyzeScreenFromChat, addAssistantMessage, setChatOpen]);
 
   useEffect(() => {
     if (!window.assistant?.listPendingApprovals) return;
-    void window.assistant.listPendingApprovals().then(setPendingApprovals);
+    void window.assistant.listPendingApprovals().then((items) => {
+      setPendingApprovals((prev) =>
+        prev.length === 0 && items.length === 0 ? prev : items,
+      );
+    });
     if (!window.assistant.onApprovalsChanged) return;
     return window.assistant.onApprovalsChanged((items) => {
       setPendingApprovals(items);
       const hasPending = items.some((i) => i.status === "pending");
       if (hasPending && !isChatOpenRef.current) {
-        assistantTips.showNotification(
+        showNotification(
           "🛡️ Omni butuh izin Anda sebelum menjalankan aksi sistem. Klik untuk tinjau.",
         );
       }
     });
-  }, [assistantTips]);
+  }, [showNotification]);
 
   const handleApproveAction = useCallback(
     async (id: string) => {
       if (!window.assistant?.approveAction) return;
       const resolved = await window.assistant.approveAction(id);
       if (resolved?.resultMessage) {
-        chat.addAssistantMessage(
+        addAssistantMessage(
           `${resolved.status === "approved" ? "✅" : "⚠️"} ${resolved.resultMessage}`,
         );
       }
     },
-    [chat],
+    [addAssistantMessage],
   );
 
   const handleRejectAction = useCallback(
@@ -107,19 +123,19 @@ export function App() {
       if (!window.assistant?.rejectAction) return;
       const resolved = await window.assistant.rejectAction(id);
       if (resolved?.resultMessage) {
-        chat.addAssistantMessage(`🛡️ ${resolved.title}: ${resolved.resultMessage}`);
+        addAssistantMessage(`🛡️ ${resolved.title}: ${resolved.resultMessage}`);
       }
     },
-    [chat],
+    [addAssistantMessage],
   );
 
   useEffect(() => {
     if (!window.assistant?.onTaskNotice) return;
     return window.assistant.onTaskNotice((notice) => {
-      assistantTips.showNotification(notice.message);
-      chat.addAssistantMessage(notice.message);
+      showNotification(notice.message);
+      addAssistantMessage(notice.message);
     });
-  }, [assistantTips, chat]);
+  }, [showNotification, addAssistantMessage]);
 
   useEffect(() => {
     const advisory =
@@ -132,18 +148,25 @@ export function App() {
     }
 
     lastSystemNotificationId.current = advisory.id;
-    assistantTips.showNotification(advisory.message);
-    chat.addAssistantMessage(advisory.message);
+    showNotification(advisory.message);
+    addAssistantMessage(advisory.message);
   }, [
-    assistantTips,
-    chat,
+    showNotification,
+    addAssistantMessage,
     systemControl.status?.samsungMagician.performanceAdvisory,
   ]);
 
   return (
     <main className="flex h-screen w-screen items-end justify-end overflow-hidden p-2">
       {isChatOpen ? (
-        <ChatPanel
+        <Suspense
+          fallback={
+            <div className="grid h-full w-full place-items-center rounded-3xl border border-white/70 bg-white/95 text-xs text-slate-500 shadow-panel">
+              Memuat panel Omni...
+            </div>
+          }
+        >
+          <ChatPanel
           messages={chat.messages}
           isReplying={chat.isReplying}
           autoSpeak={chat.autoSpeak}
@@ -191,15 +214,16 @@ export function App() {
           onApproveAction={handleApproveAction}
           onRejectAction={handleRejectAction}
         />
+        </Suspense>
       ) : (
         <AssistantCharacter
-          onClick={() => setChatOpen(true)}
+          onClick={handleOpenChat}
           theme={assistantTheme.theme}
           characterId={assistantCharacter.characterId}
           characterName={assistantCharacter.character.name}
           message={assistantTips.message}
           isAnalyzing={assistantTips.isAnalyzing}
-          onAnalyzeScreen={assistantTips.analyzeScreen}
+          onAnalyzeScreen={analyzeScreen}
         />
       )}
     </main>
