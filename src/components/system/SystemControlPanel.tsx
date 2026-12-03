@@ -3,9 +3,11 @@ import type {
   AutomationSettings,
   BatteryMode,
   FanMode,
+  InstalledAppEntry,
   SamsungMode,
   ScheduledTask,
   SystemStatus,
+  TaskManagerSnapshot,
 } from "../../types/systemControl";
 
 interface SystemControlPanelProps {
@@ -40,8 +42,38 @@ export function SystemControlPanel({
   const [draft, setDraft] = useState(settings);
   const [tasks, setTasks] = useState<ScheduledTask[]>([]);
   const [taskBusy, setTaskBusy] = useState(false);
+  const [tmSnapshot, setTmSnapshot] = useState<TaskManagerSnapshot | null>(null);
+  const [tmLoading, setTmLoading] = useState(false);
+  const [tmTab, setTmTab] = useState<"processes" | "startup" | "apps">("processes");
+  const [appQuery, setAppQuery] = useState("");
+  const [installedApps, setInstalledApps] = useState<InstalledAppEntry[]>([]);
+  const [pcmFeedback, setPcmFeedback] = useState("");
 
   useEffect(() => setDraft(settings), [settings]);
+
+  const loadTaskManager = useCallback(async (force = false) => {
+    if (!window.assistant?.getTaskManagerSnapshot) return;
+    setTmLoading(true);
+    try {
+      setTmSnapshot(await window.assistant.getTaskManagerSnapshot(force));
+    } finally {
+      setTmLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTaskManager(false);
+  }, [loadTaskManager]);
+
+  const handleSearchApps = async () => {
+    if (!window.assistant?.listInstalledApps) return;
+    setTmLoading(true);
+    try {
+      setInstalledApps(await window.assistant.listInstalledApps(appQuery));
+    } finally {
+      setTmLoading(false);
+    }
+  };
 
   const loadTasks = useCallback(async () => {
     if (!window.assistant?.listScheduledTasks) return;
@@ -503,6 +535,327 @@ export function SystemControlPanel({
         >
           Buka Samsung Magician
         </button>
+      </div>
+
+      {/* Task Manager & Microsoft PC Manager Cooperation (Permission-Gated) */}
+      <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Task Manager &amp; Microsoft PC Manager
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {tmSnapshot?.pcManager.installed
+                ? `PC Manager terpasang · Service ${tmSnapshot.pcManager.serviceRunning ? "Aktif" : "Mati"}`
+                : "Mendeteksi Microsoft PC Manager..."}
+              {tmSnapshot?.systemDriveFreeGb !== null &&
+              tmSnapshot?.systemDriveFreeGb !== undefined
+                ? ` · C: bebas ${tmSnapshot.systemDriveFreeGb} GB`
+                : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={tmLoading}
+            onClick={() => void loadTaskManager(true)}
+            className="rounded-lg border border-sky-200 bg-white px-2 py-1 text-[9px] font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
+          >
+            {tmLoading ? "..." : "Segarkan"}
+          </button>
+        </div>
+
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              void window.assistant?.openPcManager().then(setPcmFeedback)
+            }
+            className="rounded-lg border border-sky-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+          >
+            Buka PC Manager
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void window.assistant?.openTaskManager().then(setPcmFeedback)
+            }
+            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Buka Task Manager
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void window.assistant?.runPcBoost(false).then(setPcmFeedback)
+            }
+            className="rounded-lg bg-sky-600 px-2 py-1.5 text-[10px] font-semibold text-white hover:bg-sky-700"
+          >
+            Boost RAM Aman
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void window.assistant
+                ?.requestApproval({
+                  actionType: "clean_temp_files",
+                  title: "Hapus File Temp & Buka Microsoft PC Manager",
+                  target: `${tmSnapshot?.tempJunkMb ?? 0} MB (${tmSnapshot?.tempJunkFiles ?? 0} file)`,
+                  reason:
+                    "Membersihkan folder %TEMP% dan membuka Microsoft PC Manager. Membutuhkan izin Anda.",
+                  risk: "medium",
+                  viaPcManager: true,
+                  payload: {},
+                })
+                .then(() =>
+                  setPcmFeedback(
+                    "Permintaan izin penghapusan temp dikirim ke banner izin di chat.",
+                  ),
+                );
+            }}
+            className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+          >
+            Temp {tmSnapshot?.tempJunkMb ?? 0} MB (Izin)
+          </button>
+        </div>
+
+        {pcmFeedback && (
+          <p className="mt-1.5 text-[10px] text-sky-800">{pcmFeedback}</p>
+        )}
+
+        {/* Sub-tabs: Top Proses | Startup | Uninstall Apps */}
+        <div className="mt-2.5 grid grid-cols-3 gap-1">
+          {[
+            { id: "processes" as const, label: "Proses" },
+            { id: "startup" as const, label: "Startup" },
+            { id: "apps" as const, label: "Uninstall (Izin)" },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setTmTab(tab.id);
+                if (tab.id === "apps" && installedApps.length === 0) {
+                  void handleSearchApps();
+                }
+              }}
+              className={`rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                tmTab === tab.id
+                  ? "bg-slate-900 text-white"
+                  : "bg-white text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {tmTab === "processes" && (
+          <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+            {(tmSnapshot?.topProcesses ?? []).slice(0, 8).map((proc) => (
+              <div
+                key={proc.pid}
+                className="flex items-center justify-between gap-2 rounded-lg bg-white px-2 py-1.5 text-[10px]"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-semibold text-slate-800">
+                    {proc.name}{" "}
+                    <span className="font-normal text-slate-400">
+                      ({proc.memoryMb} MB · {proc.priority})
+                    </span>
+                  </p>
+                  {proc.windowTitle && (
+                    <p className="truncate text-[9px] text-slate-400">
+                      {proc.windowTitle}
+                    </p>
+                  )}
+                </div>
+                {proc.protected ? (
+                  <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[9px] text-slate-500">
+                    Sistem
+                  </span>
+                ) : (
+                  <div className="flex shrink-0 gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void window.assistant
+                          ?.requestApproval({
+                            actionType: "set_process_priority",
+                            title: "Turunkan Prioritas (BelowNormal)",
+                            target: `${proc.name} (PID ${proc.pid})`,
+                            reason:
+                              "Mengurangi beban CPU proses ini agar aplikasi utama lebih lancar.",
+                            risk: "low",
+                            payload: {
+                              pid: proc.pid,
+                              processName: proc.name,
+                              priority: "BelowNormal",
+                            },
+                          })
+                          .then(() =>
+                            setPcmFeedback(
+                              `Permintaan izin ubah prioritas ${proc.name} dikirim ke banner izin.`,
+                            ),
+                          )
+                      }
+                      className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600 hover:bg-slate-100"
+                      title="Minta izin turunkan prioritas"
+                    >
+                      Prio↓
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void window.assistant
+                          ?.requestApproval({
+                            actionType: "end_process",
+                            title: "Tutup Proses (Task Manager)",
+                            target: `${proc.name} (PID ${proc.pid})`,
+                            reason:
+                              "Menutup aplikasi/proses ini untuk membebaskan RAM & CPU.",
+                            risk: "medium",
+                            payload: { pid: proc.pid, processName: proc.name },
+                          })
+                          .then(() =>
+                            setPcmFeedback(
+                              `Permintaan izin tutup ${proc.name} dikirim ke banner izin.`,
+                            ),
+                          )
+                      }
+                      className="rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[9px] font-semibold text-red-600 hover:bg-red-100"
+                      title="Minta izin tutup proses"
+                    >
+                      Tutup
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {tmTab === "startup" && (
+          <div className="mt-2 max-h-40 space-y-1 overflow-y-auto">
+            {(tmSnapshot?.startupApps ?? []).length === 0 ? (
+              <p className="text-[10px] text-slate-500">
+                Tidak ada startup app terbaca.
+              </p>
+            ) : (
+              tmSnapshot!.startupApps.map((entry) => (
+                <div
+                  key={`${entry.location}-${entry.name}`}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-white px-2 py-1.5 text-[10px]"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-800">
+                      {entry.name}
+                    </p>
+                    <p className="truncate text-[9px] text-slate-400">
+                      {entry.location}
+                    </p>
+                  </div>
+                  {entry.canDisableSafely ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void window.assistant
+                          ?.requestApproval({
+                            actionType: "disable_startup_app",
+                            title: "Nonaktifkan Aplikasi Startup",
+                            target: entry.name,
+                            reason:
+                              "Mempercepat booting Windows (backup tersimpan lokal).",
+                            risk: "medium",
+                            payload: { appName: entry.name },
+                          })
+                          .then(() =>
+                            setPcmFeedback(
+                              `Permintaan izin nonaktifkan startup ${entry.name} dikirim.`,
+                            ),
+                          )
+                      }
+                      className="shrink-0 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800 hover:bg-amber-100"
+                    >
+                      Matikan (Izin)
+                    </button>
+                  ) : (
+                    <span className="shrink-0 text-[9px] text-slate-400">
+                      HKLM
+                    </span>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {tmTab === "apps" && (
+          <div className="mt-2 space-y-1.5">
+            <div className="flex gap-1.5">
+              <input
+                value={appQuery}
+                onChange={(e) => setAppQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleSearchApps();
+                }}
+                placeholder="Cari aplikasi untuk uninstall..."
+                className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] text-slate-800 outline-none focus:border-sky-400"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSearchApps()}
+                className="rounded-lg bg-slate-800 px-2.5 py-1 text-[10px] font-semibold text-white"
+              >
+                Cari
+              </button>
+            </div>
+            <p className="text-[9px] text-amber-700">
+              🛡️ Semua uninstall wajib persetujuan Anda dulu dan diarahkan aman lewat Microsoft PC Manager.
+            </p>
+            <div className="max-h-36 space-y-1 overflow-y-auto">
+              {installedApps.slice(0, 15).map((appItem) => (
+                <div
+                  key={`${appItem.source}-${appItem.name}`}
+                  className="flex items-center justify-between gap-2 rounded-lg bg-white px-2 py-1.5 text-[10px]"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-800">
+                      {appItem.name}
+                    </p>
+                    <p className="truncate text-[9px] text-slate-400">
+                      {appItem.publisher || appItem.source}
+                      {appItem.sizeMb ? ` · ${appItem.sizeMb} MB` : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void window.assistant
+                        ?.requestApproval({
+                          actionType: "uninstall_app",
+                          title: "Uninstall Aplikasi via Microsoft PC Manager",
+                          target: appItem.name,
+                          reason:
+                            "Menghapus aplikasi lewat Microsoft PC Manager App Management. Membutuhkan izin eksplisit Anda.",
+                          risk: "high",
+                          viaPcManager: true,
+                          payload: { appName: appItem.name },
+                        })
+                        .then(() =>
+                          setPcmFeedback(
+                            `Permintaan izin uninstall "${appItem.name}" dikirim ke banner izin di chat.`,
+                          ),
+                        )
+                    }
+                    className="shrink-0 rounded border border-red-200 bg-red-50 px-1.5 py-0.5 text-[9px] font-semibold text-red-700 hover:bg-red-100"
+                  >
+                    Uninstall (Izin)
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Auto Battery Health Protection (Full -> Balanced) */}

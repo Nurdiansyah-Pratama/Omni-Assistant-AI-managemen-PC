@@ -127,4 +127,27 @@ contextBridge.exposeInMainWorld("assistant", {
       ipcRenderer.removeListener("assistant:task-notice", listener);
     };
   },
+  getTaskManagerSnapshot: (force?: boolean) =>
+    ipcRenderer.invoke("pcmanager:snapshot", force),
+  listInstalledApps: (query?: string) =>
+    ipcRenderer.invoke("pcmanager:installed-apps", query),
+  openPcManager: () => ipcRenderer.invoke("pcmanager:open"),
+  openTaskManager: () => ipcRenderer.invoke("pcmanager:open-taskmgr"),
+  runPcBoost: (openUi?: boolean) =>
+    ipcRenderer.invoke("pcmanager:boost", openUi),
+  listPendingApprovals: () => ipcRenderer.invoke("approvals:list"),
+  requestApproval: (input: unknown) =>
+    ipcRenderer.invoke("approvals:request", input),
+  approveAction: (id: string) => ipcRenderer.invoke("approvals:approve", id),
+  rejectAction: (id: string) => ipcRenderer.invoke("approvals:reject", id),
+  onApprovalsChanged: (callback: (items: unknown[]) => void) => {
+    const listener = (
+      _event: Electron.IpcRendererEvent,
+      items: unknown[],
+    ) => callback(items);
+    ipcRenderer.on("assistant:approvals-changed", listener);
+    return () => {
+      ipcRenderer.removeListener("assistant:approvals-changed", listener);
+    };
+  },
 });

@@ -14,14 +14,18 @@ import type {
   ChatStreamEvent,
 } from "./types/chat";
 import type {
+  ApprovalActionType,
   AutomationSettings,
   BatteryMode,
   CreateScheduledTaskInput,
   FanMode,
+  InstalledAppEntry,
   MemoryCleanupResult,
+  PendingApproval,
   SamsungMode,
   ScheduledTask,
   SystemStatus,
+  TaskManagerSnapshot,
 } from "./types/systemControl";
 import type {
   DashboardSnapshot,
@@ -129,6 +133,26 @@ declare global {
           message: string;
           createdAt: string;
         }) => void,
+      ) => () => void;
+      getTaskManagerSnapshot: (force?: boolean) => Promise<TaskManagerSnapshot>;
+      listInstalledApps: (query?: string) => Promise<InstalledAppEntry[]>;
+      openPcManager: () => Promise<string>;
+      openTaskManager: () => Promise<string>;
+      runPcBoost: (openUi?: boolean) => Promise<string>;
+      listPendingApprovals: () => Promise<PendingApproval[]>;
+      requestApproval: (input: {
+        actionType: ApprovalActionType;
+        title: string;
+        target: string;
+        reason: string;
+        risk: "low" | "medium" | "high";
+        viaPcManager?: boolean;
+        payload: Record<string, unknown>;
+      }) => Promise<PendingApproval>;
+      approveAction: (id: string) => Promise<PendingApproval | null>;
+      rejectAction: (id: string) => Promise<PendingApproval | null>;
+      onApprovalsChanged: (
+        callback: (items: PendingApproval[]) => void,
       ) => () => void;
     };
   }

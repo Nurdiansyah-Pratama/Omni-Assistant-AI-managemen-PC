@@ -7,11 +7,15 @@ import { useAssistantCharacter } from "./hooks/useAssistantCharacter";
 import { useAssistantTips } from "./hooks/useAssistantTips";
 import { useVisionSettings } from "./hooks/useVisionSettings";
 import type { VisionMode } from "./types/vision";
+import type { PendingApproval } from "./types/systemControl";
 import { useSystemControl } from "./hooks/useSystemControl";
 import { useDashboard } from "./hooks/useDashboard";
 
 export function App() {
   const [isChatOpen, setIsChatOpen] = useState(false);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>(
+    [],
+  );
   const chat = useChat();
   const assistantTheme = useAssistantTheme();
   const assistantCharacter = useAssistantCharacter();
@@ -69,6 +73,45 @@ export function App() {
       }
     });
   }, [analyzeScreenFromChat, chat, setChatOpen]);
+
+  useEffect(() => {
+    if (!window.assistant?.listPendingApprovals) return;
+    void window.assistant.listPendingApprovals().then(setPendingApprovals);
+    if (!window.assistant.onApprovalsChanged) return;
+    return window.assistant.onApprovalsChanged((items) => {
+      setPendingApprovals(items);
+      const hasPending = items.some((i) => i.status === "pending");
+      if (hasPending && !isChatOpenRef.current) {
+        assistantTips.showNotification(
+          "🛡️ Omni butuh izin Anda sebelum menjalankan aksi sistem. Klik untuk tinjau.",
+        );
+      }
+    });
+  }, [assistantTips]);
+
+  const handleApproveAction = useCallback(
+    async (id: string) => {
+      if (!window.assistant?.approveAction) return;
+      const resolved = await window.assistant.approveAction(id);
+      if (resolved?.resultMessage) {
+        chat.addAssistantMessage(
+          `${resolved.status === "approved" ? "✅" : "⚠️"} ${resolved.resultMessage}`,
+        );
+      }
+    },
+    [chat],
+  );
+
+  const handleRejectAction = useCallback(
+    async (id: string) => {
+      if (!window.assistant?.rejectAction) return;
+      const resolved = await window.assistant.rejectAction(id);
+      if (resolved?.resultMessage) {
+        chat.addAssistantMessage(`🛡️ ${resolved.title}: ${resolved.resultMessage}`);
+      }
+    },
+    [chat],
+  );
 
   useEffect(() => {
     if (!window.assistant?.onTaskNotice) return;
@@ -144,6 +187,9 @@ export function App() {
           onExportMemory={dashboard.exportMemory}
           onImportMemory={dashboard.importMemory}
           onForgetMemory={dashboard.forgetMemory}
+          pendingApprovals={pendingApprovals}
+          onApproveAction={handleApproveAction}
+          onRejectAction={handleRejectAction}
         />
       ) : (
         <AssistantCharacter

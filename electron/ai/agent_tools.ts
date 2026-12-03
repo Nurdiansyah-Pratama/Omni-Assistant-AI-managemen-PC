@@ -24,6 +24,13 @@ import {
   type TaskActionType,
   type TaskTriggerType,
 } from "../task_scheduler";
+import {
+  getTaskManagerSnapshot,
+  listInstalledApps,
+  openMicrosoftPcManager,
+  openWindowsTaskManager,
+  requestUserApproval,
+} from "../pc_manager_bridge";
 import { analyzeScreenshot, type VisionMode } from "../vision";
 import { getVisionSettings } from "../visionSettings";
 import { logAiEvent } from "./ai_logger";
@@ -417,6 +424,218 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
         };
       }
 
+      case "inspect_task_manager": {
+        const snap = await getTaskManagerSnapshot(true);
+        const topList = snap.topProcesses
+          .slice(0, 8)
+          .map(
+            (p) =>
+              `- ${p.name} (PID ${p.pid}): ${p.memoryMb} MB, CPU ${p.cpuSeconds}s, Prio: ${p.priority}${p.protected ? " [Sistem Dilindungi]" : ""}`,
+          )
+          .join("\n");
+        const startupList = snap.startupApps
+          .slice(0, 8)
+          .map((s) => `- ${s.name} (${s.location})`)
+          .join("\n");
+        const pcmStatus = snap.pcManager.installed
+          ? `Terpasang (Service: ${snap.pcManager.serviceRunning ? "Aktif" : "Nonaktif"})`
+          : "Tidak terpasang";
+        const report = [
+          `Microsoft PC Manager: ${pcmStatus}`,
+          `Disk C: bebas ${snap.systemDriveFreeGb ?? "?"} GB / ${snap.systemDriveTotalGb ?? "?"} GB`,
+          `File Temp (%TEMP%): ${snap.tempJunkMb} MB (${snap.tempJunkFiles} file)`,
+          `Top Proses Task Manager:\n${topList || "- Tidak terbaca"}`,
+          `Startup Apps (${snap.startupApps.length}):\n${startupList || "- Tidak ada"}`,
+        ].join("\n\n");
+
+        return {
+          action: {
+            tool,
+            summary: `Membaca Task Manager (${snap.topProcesses.length} proses, Temp ${snap.tempJunkMb} MB)`,
+            ok: true,
+          },
+          outputForModel: report,
+        };
+      }
+
+      case "list_installed_apps": {
+        const query =
+          typeof call.args.query === "string" ? call.args.query.trim() : "";
+        const apps = await listInstalledApps(query);
+        const lines = apps
+          .slice(0, 15)
+          .map(
+            (a) =>
+              `- ${a.name}${a.version ? ` v${a.version}` : ""}${a.sizeMb ? ` (${a.sizeMb} MB)` : ""}${a.publisher ? ` · ${a.publisher}` : ""}`,
+          )
+          .join("\n");
+        return {
+          action: {
+            tool,
+            summary: `Menemukan ${apps.length} aplikasi terpasang`,
+            ok: true,
+          },
+          outputForModel:
+            apps.length > 0
+              ? `Aplikasi terpasang${query ? ` (filter: "${query}")` : ""}:\n${lines}`
+              : `Tidak ditemukan aplikasi yang cocok dengan "${query}".`,
+        };
+      }
+
+      case "open_pc_manager": {
+        const msg = await openMicrosoftPcManager();
+        return {
+          action: { tool, summary: msg, ok: true },
+          outputForModel: msg,
+        };
+      }
+
+      case "open_task_manager": {
+        const msg = await openWindowsTaskManager();
+        return {
+          action: { tool, summary: msg, ok: true },
+          outputForModel: msg,
+        };
+      }
+
+      case "request_set_process_priority": {
+        const processName = String(call.args.processName ?? "").trim();
+        const pid = Number(call.args.pid) || undefined;
+        const priority = String(call.args.priority ?? "BelowNormal");
+        const reason = String(
+          call.args.reason ?? "Menyesuaikan prioritas proses agar PC lebih lancar.",
+        );
+        const approval = requestUserApproval({
+          actionType: "set_process_priority",
+          title: `Ubah prioritas ke ${priority}`,
+          target: processName || `PID ${pid}`,
+          reason,
+          risk: "low",
+          payload: { processName, pid, priority },
+        });
+        return {
+          action: {
+            tool,
+            summary:
+              approval.status === "pending"
+                ? `Menunggu izin Anda: ubah prioritas ${approval.target}`
+                : approval.resultMessage || "Ditolak",
+            ok: approval.status === "pending",
+          },
+          outputForModel:
+            approval.status === "pending"
+              ? `Permintaan izin telah ditampilkan kepada user (ID: ${approval.id}) untuk mengubah prioritas "${approval.target}" ke ${priority}. Jelaskan ke user agar klik tombol "Izinkan & Jalankan" di banner izin jika setuju.`
+              : `Permintaan ditolak otomatis: ${approval.resultMessage}`,
+        };
+      }
+
+      case "request_end_process": {
+        const processName = String(call.args.processName ?? "").trim();
+        const pid = Number(call.args.pid) || undefined;
+        const reason = String(
+          call.args.reason ?? "Menutup proses yang membebani RAM/CPU.",
+        );
+        const approval = requestUserApproval({
+          actionType: "end_process",
+          title: "Tutup Proses (Task Manager)",
+          target: processName || `PID ${pid}`,
+          reason,
+          risk: "medium",
+          payload: { processName, pid },
+        });
+        return {
+          action: {
+            tool,
+            summary:
+              approval.status === "pending"
+                ? `Menunggu izin Anda: tutup ${approval.target}`
+                : approval.resultMessage || "Ditolak",
+            ok: approval.status === "pending",
+          },
+          outputForModel:
+            approval.status === "pending"
+              ? `Permintaan izin telah dikirim ke banner konfirmasi user (ID: ${approval.id}) untuk menutup "${approval.target}". Belum dieksekusi sampai user menekan tombol "Izinkan & Jalankan".`
+              : `Permintaan ditolak otomatis: ${approval.resultMessage}`,
+        };
+      }
+
+      case "request_clean_temp": {
+        const snap = await getTaskManagerSnapshot();
+        const viaPcManager = call.args.viaPcManager !== false;
+        const reason = String(
+          call.args.reason ?? "Membersihkan file sementara untuk mengosongkan penyimpanan.",
+        );
+        const approval = requestUserApproval({
+          actionType: "clean_temp_files",
+          title: viaPcManager
+            ? "Hapus File Temp & Buka Microsoft PC Manager"
+            : "Hapus File Temp (%TEMP%)",
+          target: `${snap.tempJunkMb} MB (${snap.tempJunkFiles} file)`,
+          reason,
+          risk: "medium",
+          viaPcManager,
+          payload: { tempJunkMb: snap.tempJunkMb, tempJunkFiles: snap.tempJunkFiles },
+        });
+        return {
+          action: {
+            tool,
+            summary: `Menunggu izin Anda: hapus temp ${snap.tempJunkMb} MB`,
+            ok: true,
+          },
+          outputForModel: `Permintaan izin penghapusan file temp (${snap.tempJunkMb} MB, ${snap.tempJunkFiles} file) sudah ditampilkan ke user (ID: ${approval.id}). File TIDAK dihapus sebelum user klik "Izinkan & Jalankan".`,
+        };
+      }
+
+      case "request_disable_startup": {
+        const appName = String(call.args.appName ?? "").trim();
+        const reason = String(
+          call.args.reason ?? "Mempercepat waktu startup Windows.",
+        );
+        const approval = requestUserApproval({
+          actionType: "disable_startup_app",
+          title: "Nonaktifkan Aplikasi Startup",
+          target: appName,
+          reason,
+          risk: "medium",
+          payload: { appName },
+        });
+        return {
+          action: {
+            tool,
+            summary: `Menunggu izin Anda: nonaktifkan startup ${appName}`,
+            ok: true,
+          },
+          outputForModel: `Permintaan izin untuk menonaktifkan startup "${appName}" telah dikirim (ID: ${approval.id}). Belum diubah sampai user mengklik "Izinkan & Jalankan".`,
+        };
+      }
+
+      case "request_uninstall_app": {
+        const appName = String(call.args.appName ?? "").trim();
+        const viaPcManager = call.args.viaPcManager !== false;
+        const reason = String(
+          call.args.reason ?? "Menghapus aplikasi yang tidak lagi digunakan.",
+        );
+        const approval = requestUserApproval({
+          actionType: "uninstall_app",
+          title: viaPcManager
+            ? "Uninstall Aplikasi via Microsoft PC Manager"
+            : "Uninstall Aplikasi via Windows",
+          target: appName || "Aplikasi terpilih",
+          reason,
+          risk: "high",
+          viaPcManager,
+          payload: { appName },
+        });
+        return {
+          action: {
+            tool,
+            summary: `Menunggu izin Anda: uninstall ${approval.target}`,
+            ok: true,
+          },
+          outputForModel: `Permintaan izin uninstall "${approval.target}" lewat Microsoft PC Manager sudah ditampilkan ke user (ID: ${approval.id}). Tidak ada aplikasi yang di-uninstall sebelum user memberi izin eksplisit.`,
+        };
+      }
+
       case "read_clipboard": {
         const raw = clipboard.readText().trim();
         if (!raw) {
@@ -574,6 +793,11 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
       message: [
         "### Perintah Cepat Omni Assistant",
         "- `/status` — Cek baterai %, suhu CPU, RAM, GPU, kipas & top proses (offline)",
+        "- `/taskmgr` — Inspeksi Task Manager, Startup Apps, file temp & status Microsoft PC Manager",
+        "- `/pcmanager` — Buka aplikasi Microsoft PC Manager",
+        "- `/apps [nama]` — Cari aplikasi terpasang di Windows",
+        "- `/cleanup` — Minta izin hapus file temp/sampah bersama Microsoft PC Manager",
+        "- `/uninstall <nama>` — Minta izin uninstall aplikasi lewat Microsoft PC Manager",
         "- `/auto <perintah>` — Buat perintah otomatis/jadwal (mis. `/auto kalau baterai 100% tunggu 1 jam lalu pindah ke balanced`)",
         "- `/tasks` — Lihat semua perintah otomatis & sisa countdown",
         "- `/cancel <id|all>` — Hapus perintah otomatis",
@@ -599,6 +823,76 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
         .split("\n")
         .map((line) => `- ${line}`)
         .join("\n")}`,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/taskmgr") {
+    const res = await executeAgentTool({
+      name: "inspect_task_manager",
+      args: {},
+    });
+    return {
+      handled: true,
+      message: `### Inspeksi Task Manager & Microsoft PC Manager\n${res.outputForModel}\n\n_Ketik \`/cleanup\` untuk minta izin bersihkan temp, \`/apps\` untuk cek aplikasi terpasang, atau \`/pcmanager\` untuk membuka Microsoft PC Manager._`,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/pcmanager") {
+    const res = await executeAgentTool({ name: "open_pc_manager", args: {} });
+    return {
+      handled: true,
+      message: `**Microsoft PC Manager** dibuka. Omni juga siap membantu cek proses Task Manager atau meminta izin sebelum menghapus file temp / uninstall aplikasi.`,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/apps") {
+    const res = await executeAgentTool({
+      name: "list_installed_apps",
+      args: { query: arg },
+    });
+    return {
+      handled: true,
+      message: `### Daftar Aplikasi Terpasang\n${res.outputForModel}\n\n_Untuk uninstall dengan izin, ketik \`/uninstall <nama aplikasi>\`._`,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/cleanup") {
+    const res = await executeAgentTool({
+      name: "request_clean_temp",
+      args: {
+        viaPcManager: true,
+        reason: arg || "Pembersihan file temp & kerja sama dengan Microsoft PC Manager.",
+      },
+    });
+    return {
+      handled: true,
+      message: `🛡️ **Membutuhkan Izin Anda**\nSaya telah menyiapkan permintaan penghapusan file temp (\`%TEMP%\`) dan pembukaan Microsoft PC Manager.\nSilakan klik **Izinkan & Jalankan** atau **Tolak** pada kotak izin di atas chat.`,
+      toolActions: [res.action],
+    };
+  }
+
+  if (cmd === "/uninstall") {
+    if (!arg) {
+      return {
+        handled: true,
+        message: "Gunakan format: `/uninstall <nama aplikasi>` (contoh: `/uninstall Spotify`). Omni akan selalu meminta izin Anda terlebih dahulu.",
+      };
+    }
+    const res = await executeAgentTool({
+      name: "request_uninstall_app",
+      args: {
+        appName: arg,
+        viaPcManager: true,
+        reason: "Permintaan uninstall aplikasi melalui Microsoft PC Manager atas perintah user.",
+      },
+    });
+    return {
+      handled: true,
+      message: `🛡️ **Membutuhkan Izin Anda**\nPermintaan uninstall **${arg}** lewat Microsoft PC Manager sudah dibuat.\nTidak ada perubahan yang dilakukan sampai Anda menekan **Izinkan & Jalankan** pada kotak izin di atas chat.`,
       toolActions: [res.action],
     };
   }

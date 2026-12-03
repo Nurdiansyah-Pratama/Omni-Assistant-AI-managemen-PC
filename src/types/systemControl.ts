@@ -131,3 +131,69 @@ export interface CreateScheduledTaskInput {
   actionArgs?: Record<string, unknown>;
   repeat?: boolean;
 }
+
+export interface TaskManagerProcess {
+  pid: number;
+  name: string;
+  memoryMb: number;
+  cpuSeconds: number;
+  priority: string;
+  windowTitle: string;
+  protected: boolean;
+}
+
+export interface StartupAppEntry {
+  name: string;
+  command: string;
+  location: "HKCU" | "HKLM" | "StartupFolder";
+  canDisableSafely: boolean;
+}
+
+export interface InstalledAppEntry {
+  name: string;
+  publisher: string;
+  version: string;
+  sizeMb: number | null;
+  uninstallString: string;
+  source: "HKLM" | "HKCU" | "Store";
+}
+
+export interface PcManagerStatus {
+  installed: boolean;
+  serviceRunning: boolean;
+  appOpen: boolean;
+  packageFamilyName: string | null;
+}
+
+export interface TaskManagerSnapshot {
+  pcManager: PcManagerStatus;
+  topProcesses: TaskManagerProcess[];
+  startupApps: StartupAppEntry[];
+  tempJunkMb: number;
+  tempJunkFiles: number;
+  systemDriveFreeGb: number | null;
+  systemDriveTotalGb: number | null;
+  sampledAt: string;
+}
+
+export type ApprovalActionType =
+  | "end_process"
+  | "set_process_priority"
+  | "clean_temp_files"
+  | "disable_startup_app"
+  | "uninstall_app";
+
+export interface PendingApproval {
+  id: string;
+  actionType: ApprovalActionType;
+  title: string;
+  target: string;
+  reason: string;
+  risk: "low" | "medium" | "high";
+  viaPcManager?: boolean;
+  payload: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected" | "failed";
+  resultMessage?: string;
+  createdAt: string;
+  resolvedAt?: string;
+}

@@ -12,6 +12,7 @@ import type {
 import { CharacterPickerPanel } from "../assistant/CharacterPickerPanel";
 import { ScreenAnalysisControls } from "../vision/ScreenAnalysisControls";
 import { VisionSettingsPanel } from "../vision/VisionSettingsPanel";
+import { ApprovalBanner } from "../system/ApprovalBanner";
 import { SystemControlPanel } from "../system/SystemControlPanel";
 import { DashboardPanel } from "../dashboard_ui/DashboardPanel";
 import { ChatHeader } from "./ChatHeader";
@@ -21,6 +22,7 @@ import type {
   AutomationSettings,
   BatteryMode,
   FanMode,
+  PendingApproval,
   SamsungMode,
   SystemStatus,
 } from "../../types/systemControl";
@@ -74,6 +76,9 @@ interface ChatPanelProps {
   onExportMemory: () => void;
   onImportMemory: () => void;
   onForgetMemory: () => void;
+  pendingApprovals: PendingApproval[];
+  onApproveAction: (id: string) => Promise<void>;
+  onRejectAction: (id: string) => Promise<void>;
 }
 
 export function ChatPanel({
@@ -120,6 +125,9 @@ export function ChatPanel({
   onExportMemory,
   onImportMemory,
   onForgetMemory,
+  pendingApprovals,
+  onApproveAction,
+  onRejectAction,
 }: ChatPanelProps) {
   const [showCharacterPicker, setShowCharacterPicker] = useState(false);
   const [showVisionSettings, setShowVisionSettings] = useState(false);
@@ -217,6 +225,11 @@ export function ChatPanel({
           onClose={() => setShowDashboard(false)}
         />
       )}
+      <ApprovalBanner
+        approvals={pendingApprovals}
+        onApprove={onApproveAction}
+        onReject={onRejectAction}
+      />
       <MessageList
         messages={messages}
         isReplying={isReplying}

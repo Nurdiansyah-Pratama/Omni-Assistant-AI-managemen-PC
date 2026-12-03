@@ -71,6 +71,19 @@ import {
   toggleScheduledTask,
   type CreateScheduledTaskInput,
 } from "./task_scheduler";
+import {
+  approvePendingAction,
+  getTaskManagerSnapshot,
+  listInstalledApps,
+  listPendingApprovals,
+  onApprovalsChanged,
+  openMicrosoftPcManager,
+  openWindowsTaskManager,
+  rejectPendingAction,
+  requestUserApproval,
+  runSafePcBoost,
+  type ApprovalActionType,
+} from "./pc_manager_bridge";
 
 const COMPACT_SIZE = { width: 280, height: 220 };
 const EXPANDED_SIZE = { width: 430, height: 640 };
@@ -408,6 +421,12 @@ if (gotSingleInstanceLock) {
       }
     });
 
+    onApprovalsChanged((items) => {
+      if (assistantWindow && !assistantWindow.isDestroyed()) {
+        assistantWindow.webContents.send("assistant:approvals-changed", items);
+      }
+    });
+
     ipcMain.on("assistant:set-expanded", (_event, expanded: boolean) => {
       resizeAssistantWindow(expanded);
     });
@@ -605,6 +624,41 @@ if (gotSingleInstanceLock) {
     );
     ipcMain.handle("tasks:delete", (_event, idOrAll: string) =>
       deleteScheduledTask(idOrAll),
+    );
+
+    ipcMain.handle("pcmanager:snapshot", (_event, force?: boolean) =>
+      getTaskManagerSnapshot(Boolean(force)),
+    );
+    ipcMain.handle("pcmanager:installed-apps", (_event, query?: string) =>
+      listInstalledApps(query),
+    );
+    ipcMain.handle("pcmanager:open", () => openMicrosoftPcManager());
+    ipcMain.handle("pcmanager:open-taskmgr", () => openWindowsTaskManager());
+    ipcMain.handle("pcmanager:boost", (_event, openUi?: boolean) =>
+      runSafePcBoost(Boolean(openUi)),
+    );
+
+    ipcMain.handle("approvals:list", () => listPendingApprovals());
+    ipcMain.handle(
+      "approvals:request",
+      (
+        _event,
+        input: {
+          actionType: ApprovalActionType;
+          title: string;
+          target: string;
+          reason: string;
+          risk: "low" | "medium" | "high";
+          viaPcManager?: boolean;
+          payload: Record<string, unknown>;
+        },
+      ) => requestUserApproval(input),
+    );
+    ipcMain.handle("approvals:approve", (_event, id: string) =>
+      approvePendingAction(id),
+    );
+    ipcMain.handle("approvals:reject", (_event, id: string) =>
+      rejectPendingAction(id),
     );
 
     createAssistantWindow();
