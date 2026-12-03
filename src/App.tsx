@@ -34,6 +34,7 @@ export function App() {
   const { sendMessage, addAssistantMessage } = chat;
   const { refresh: refreshSystemControl } = systemControl;
   const { refresh: refreshDashboard } = dashboard;
+  const { refresh: refreshVisionSettings } = visionSettings;
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
   const wasReplyingRef = useRef(false);
@@ -41,7 +42,8 @@ export function App() {
   const refreshSystemState = useCallback(() => {
     void refreshSystemControl();
     void refreshDashboard();
-  }, [refreshSystemControl, refreshDashboard]);
+    void refreshVisionSettings();
+  }, [refreshSystemControl, refreshDashboard, refreshVisionSettings]);
 
   // Immediately refresh header system status badge whenever a chat command completes
   useEffect(() => {

@@ -37,28 +37,32 @@ const cloudProviderRows: Array<{
     label: "OpenAI (Chat + Vision + Voice)",
     keyPlaceholder: "sk-...",
     modelLabel: "Model OpenAI",
-    presets: ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6-luna"],
+    presets: ["gpt-4.1-mini", "gpt-4o-mini", "gpt-5-mini"],
   },
   {
     id: "gemini",
     label: "Google Gemini (Chat + Vision + Voice)",
     keyPlaceholder: "AIza...",
     modelLabel: "Model Gemini",
-    presets: ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-argon"],
+    presets: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
   },
   {
     id: "anthropic",
     label: "Anthropic Claude (Chat + Vision)",
     keyPlaceholder: "sk-ant-...",
     modelLabel: "Model Claude",
-    presets: ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-5"],
+    presets: ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-3-5-sonnet-latest"],
   },
   {
     id: "huggingface",
     label: "HuggingFace (Text Chat)",
     keyPlaceholder: "hf_...",
     modelLabel: "Model HuggingFace",
-    presets: ["Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen3-8B"],
+    presets: [
+      "Qwen/Qwen2.5-7B-Instruct",
+      "meta-llama/Llama-3.1-8B-Instruct",
+      "Qwen/Qwen2.5-Coder-7B-Instruct",
+    ],
   },
 ];
 
@@ -177,10 +181,34 @@ export function VisionSettingsPanel({
 
   const handleSave = async () => {
     setIsBusy("save");
-    setStatus("");
+    setStatus("Menyimpan & memverifikasi koneksi AI...");
+    const newlyEntered: AiProvider[] = [];
+    if (openaiApiKey.trim()) newlyEntered.push("openai");
+    if (geminiApiKey.trim()) newlyEntered.push("gemini");
+    if (anthropicApiKey.trim()) newlyEntered.push("anthropic");
+    if (huggingFaceApiKey.trim()) newlyEntered.push("huggingface");
+    if (ollamaEnabled && settings.providerStatus.ollama?.status !== "connected") {
+      newlyEntered.push("ollama");
+    }
+
     try {
       await saveSettings();
-      setStatus("Pengaturan AI tersimpan terenkripsi.");
+      if (newlyEntered.length > 0) {
+        const summaries: string[] = [];
+        for (const p of newlyEntered) {
+          const result = await onTestProvider(p);
+          if (result) {
+            summaries.push(`${formatProvider(p)}: ${formatTestResult(result)}`);
+          }
+        }
+        setStatus(
+          summaries.length > 0
+            ? summaries.join(" · ")
+            : "Pengaturan AI tersimpan terenkripsi.",
+        );
+      } else {
+        setStatus("Pengaturan AI tersimpan terenkripsi.");
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Pengaturan gagal disimpan.");
     } finally {
@@ -190,10 +218,33 @@ export function VisionSettingsPanel({
 
   const handleSaveProvider = async (target: AiProvider) => {
     setIsBusy(target);
-    setStatus("");
+    setStatus(`Menyimpan & menyambungkan ${formatProvider(target)}...`);
     try {
-      await saveSettings();
-      setStatus(`${formatProvider(target)} tersimpan.`);
+      const saved = await saveSettings();
+      const hasCredential =
+        target === "ollama"
+          ? saved.ollamaEnabled || saved.provider === "ollama"
+          : target === "openai"
+            ? saved.hasOpenaiApiKey
+            : target === "gemini"
+              ? saved.hasGeminiApiKey
+              : target === "anthropic"
+                ? saved.hasAnthropicApiKey
+                : saved.hasHuggingFaceApiKey;
+
+      if (hasCredential) {
+        const result = await onTestProvider(target);
+        if (target === "ollama") {
+          void refreshOllamaLocal(ollamaBaseUrl);
+        }
+        setStatus(
+          result
+            ? `${formatProvider(target)}: ${formatTestResult(result)}`
+            : `${formatProvider(target)} tersimpan.`,
+        );
+      } else {
+        setStatus(`${formatProvider(target)} tersimpan (belum ada API key).`);
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Gagal menyimpan.");
     } finally {
@@ -281,10 +332,10 @@ export function VisionSettingsPanel({
           ))}
         </div>
         <p className="mt-1.5 text-[10px] text-slate-500">
-          Mode <strong>Auto</strong> memakai provider API Key online jika tersedia,
-          dan otomatis fallback ke <strong>Ollama AI Offline</strong> bila tanpa
-          internet/API Key. API Key juga bisa diisi di file <code>.env</code>{" "}
-          lokal (tidak pernah di-push ke GitHub).
+          Mode <strong>Auto</strong> otomatis memakai provider <strong>Connected</strong>{" "}
+          terbaik, dan jika kuota habis / API key kedaluwarsa / offline langsung{" "}
+          <strong>beralih ke Ollama AI Offline</strong>. Tombol Simpan API kini langsung
+          mengetes &amp; menyambungkan otomatis sampai Connected.
         </p>
       </div>
 
@@ -562,9 +613,13 @@ function ProviderConfigCard({
         >
           {connection?.status === "connected"
             ? "Connected"
-            : hasKey
-              ? "Saved"
-              : "Offline"}
+            : connection?.status === "quota_exceeded"
+              ? "Limit Habis"
+              : connection?.status === "invalid_api_key"
+                ? "Key Bermasalah"
+                : hasKey
+                  ? "Saved"
+                  : "Offline"}
         </span>
       </div>
 
@@ -609,10 +664,10 @@ function ProviderConfigCard({
 
       <div className="mt-2 grid grid-cols-3 gap-1.5">
         <SmallActionButton disabled={disabled} onClick={onSave}>
-          {busy ? "..." : "Simpan API"}
+          {busy ? "Menghubungkan..." : "Simpan & Tes"}
         </SmallActionButton>
         <SmallActionButton disabled={disabled || !hasKey} onClick={onTest}>
-          Test API
+          Test Ulang
         </SmallActionButton>
         <SmallActionButton disabled={disabled || !hasKey} onClick={onRemove}>
           Hapus API
@@ -686,13 +741,15 @@ function formatProviderStatus(
   hasKey: boolean,
 ) {
   if (!hasKey) return "AI Offline - Provider belum dikonfigurasi";
-  if (status === "connected") return "Connected";
-  if (status === "invalid_api_key") return "Invalid API Key";
-  if (status === "quota_exceeded") return "Quota exceeded";
-  if (status === "timeout") return "Timeout";
-  if (status === "model_not_available") return "Model not available";
-  if (status === "request_failed") return "API error";
-  return "API tersimpan - belum dites";
+  if (status === "connected") return "Connected · Siap dipakai";
+  if (status === "invalid_api_key")
+    return "API Key salah / kedaluwarsa (Auto → Ollama)";
+  if (status === "quota_exceeded")
+    return "Limit / kuota habis (Auto → Ollama)";
+  if (status === "timeout") return "Timeout (Auto → Ollama)";
+  if (status === "model_not_available") return "Model tidak tersedia";
+  if (status === "request_failed") return "API error (Auto → Ollama)";
+  return "API tersimpan - klik Simpan & Tes untuk konek";
 }
 
 function statusClass(

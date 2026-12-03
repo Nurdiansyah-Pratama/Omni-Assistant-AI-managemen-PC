@@ -318,18 +318,22 @@ function getVisionStatusText(settings: VisionSettings) {
       settings.hasAnthropicApiKey ||
       settings.hasHuggingFaceApiKey ||
       settings.ollamaEnabled
-      ? "Auto - Provider siap"
+      ? settings.ollamaEnabled
+        ? "Auto · Siap (fallback Ollama)"
+        : "Auto · Provider siap"
       : "AI Offline - Ketik /help atau atur AI";
   }
 
   const status = settings.providerStatus[provider];
   if (status?.status === "connected") {
-    return `${formatProvider(provider)} Connected`;
+    return settings.provider === "auto"
+      ? `Auto · ${formatProvider(provider)} Connected`
+      : `${formatProvider(provider)} Connected`;
   }
-  if (status?.status === "invalid_api_key") return "API key salah";
-  if (status?.status === "quota_exceeded") return "Quota habis";
+  if (status?.status === "invalid_api_key") return "API key salah / kedaluwarsa";
+  if (status?.status === "quota_exceeded") return "Kuota habis";
   if (status?.status === "timeout") return "Timeout";
-  if (status?.status === "model_not_available") return "Model not available";
+  if (status?.status === "model_not_available") return "Model tidak tersedia";
 
   const hasKey =
     provider === "openai"

@@ -2,8 +2,12 @@ import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { logAiEvent } from "./ai/ai_logger";
-import { testProvider } from "./ai/ai_router";
-import type { AiProvider, ProviderTestResult } from "./ai/base_provider";
+import { clearProviderCooldown, testProvider } from "./ai/ai_router";
+import {
+  migrateLegacyModel,
+  type AiProvider,
+  type ProviderTestResult,
+} from "./ai/base_provider";
 import { DEFAULT_OLLAMA_BASE_URL } from "./ai/ollama_provider";
 import { loadLocalEnvOnce } from "./env_loader";
 import {
@@ -99,9 +103,9 @@ const offlineStatus: ProviderConnectionStatus = {
 
 const defaults: StoredVisionSettings = {
   provider: "auto",
-  openaiModel: "gpt-6.1-terra",
-  geminiModel: "gemini-3.8-flash",
-  anthropicModel: "claude-sonnet-5-5",
+  openaiModel: "gpt-4.1-mini",
+  geminiModel: "gemini-2.5-flash",
+  anthropicModel: "claude-sonnet-4-5",
   huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
   ollamaModel: "qwen3:4b",
   ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
@@ -158,9 +162,11 @@ function readStoredSettings(): StoredVisionSettings {
       ...defaults,
       ...parsed,
       provider: isVisionProvider(parsed.provider) ? parsed.provider : defaults.provider,
-      openaiModel: parsed.openaiModel || defaults.openaiModel,
-      geminiModel: parsed.geminiModel || defaults.geminiModel,
-      anthropicModel: parsed.anthropicModel || defaults.anthropicModel,
+      openaiModel: migrateLegacyModel(parsed.openaiModel || defaults.openaiModel),
+      geminiModel: migrateLegacyModel(parsed.geminiModel || defaults.geminiModel),
+      anthropicModel: migrateLegacyModel(
+        parsed.anthropicModel || defaults.anthropicModel,
+      ),
       huggingFaceModel: parsed.huggingFaceModel || defaults.huggingFaceModel,
       ollamaModel: parsed.ollamaModel || defaults.ollamaModel,
       ollamaBaseUrl: parsed.ollamaBaseUrl || defaults.ollamaBaseUrl,
@@ -351,22 +357,63 @@ export function saveVisionSettings(input: {
   if (input.clearHuggingFaceApiKey) delete next.encryptedHuggingFaceApiKey;
   if (input.openaiApiKey?.trim()) {
     next.encryptedOpenaiApiKey = encryptSecret(input.openaiApiKey.trim());
+    clearProviderCooldown("openai");
   }
   if (input.geminiApiKey?.trim()) {
     next.encryptedGeminiApiKey = encryptSecret(input.geminiApiKey.trim());
+    clearProviderCooldown("gemini");
   }
   if (input.anthropicApiKey?.trim()) {
     next.encryptedAnthropicApiKey = encryptSecret(input.anthropicApiKey.trim());
+    clearProviderCooldown("anthropic");
   }
   if (input.huggingFaceApiKey?.trim()) {
     next.encryptedHuggingFaceApiKey = encryptSecret(
       input.huggingFaceApiKey.trim(),
     );
+    clearProviderCooldown("huggingface");
+  }
+  if (next.openaiModel !== current.openaiModel) clearProviderCooldown("openai");
+  if (next.geminiModel !== current.geminiModel) clearProviderCooldown("gemini");
+  if (next.anthropicModel !== current.anthropicModel) clearProviderCooldown("anthropic");
+  if (next.huggingFaceModel !== current.huggingFaceModel) clearProviderCooldown("huggingface");
+  if (next.ollamaEnabled || next.ollamaModel !== current.ollamaModel) {
+    clearProviderCooldown("ollama");
   }
 
   writeStoredSettings(next);
   logAiEvent("api_saved", { provider: next.provider });
   return getPublicVisionSettings();
+}
+
+export function updateProviderRuntimeState(
+  provider: AiProvider,
+  update: {
+    status?: ProviderConnectionStatus;
+    resolvedModel?: string;
+  },
+) {
+  try {
+    const current = readStoredSettings();
+    const next: StoredVisionSettings = {
+      ...current,
+      providerStatus: {
+        ...normalizeProviderStatus(current.providerStatus),
+        ...(update.status ? { [provider]: update.status } : {}),
+      },
+    };
+    if (update.resolvedModel?.trim()) {
+      const m = update.resolvedModel.trim();
+      if (provider === "openai") next.openaiModel = m;
+      else if (provider === "gemini") next.geminiModel = m;
+      else if (provider === "anthropic") next.anthropicModel = m;
+      else if (provider === "huggingface") next.huggingFaceModel = m;
+      else if (provider === "ollama") next.ollamaModel = m;
+    }
+    writeStoredSettings(next);
+  } catch {
+    // Runtime status sync should never crash chat
+  }
 }
 
 export function removeProviderApiKey(provider: AiProvider) {
@@ -399,14 +446,11 @@ export function removeProviderApiKey(provider: AiProvider) {
 }
 
 export async function testVisionProvider(provider: AiProvider) {
+  clearProviderCooldown(provider);
   const result = await testProvider(provider);
-  const current = readStoredSettings();
-  writeStoredSettings({
-    ...current,
-    providerStatus: {
-      ...normalizeProviderStatus(current.providerStatus),
-      [provider]: statusFromTest(result),
-    },
+  updateProviderRuntimeState(provider, {
+    status: statusFromTest(result),
+    resolvedModel: result.ok ? result.resolvedModel : undefined,
   });
   return {
     settings: getPublicVisionSettings(),

@@ -359,50 +359,37 @@ export async function testOllamaProvider(input: {
   signal: AbortSignal;
 }) {
   const baseUrl = normalizeBaseUrl(input.baseUrl);
-  let tagsRes: Response;
-  try {
-    tagsRes = await fetch(`${baseUrl}/api/tags`, {
-      method: "GET",
-      signal: input.signal,
-    });
-  } catch (error) {
-    if (error instanceof Error && error.name === "AbortError") throw error;
+  let installed = await fetchLiveOllamaTags(baseUrl, 2000);
+
+  // If Ollama is installed locally but server isn't running yet, wake it automatically!
+  if (installed === null && /127\.0\.0\.1|localhost/i.test(baseUrl)) {
+    const started = await startOllamaService(baseUrl);
+    if (started.running) {
+      installed = started.models;
+    }
+  }
+
+  if (installed === null) {
     const bin = findOllamaBinary();
     const diskModels = readDiskOllamaModels();
     if (bin) {
       throw new ProviderError(
         "request_failed",
-        `Ollama terpasang${diskModels.length ? ` (model: ${diskModels.slice(0, 3).join(", ")})` : ""}, tetapi server belum menyala. Klik "Jalankan Ollama" terlebih dahulu.`,
+        `Ollama terpasang${diskModels.length ? ` (model: ${diskModels.slice(0, 3).join(", ")})` : ""}, tetapi gagal dinyalakan otomatis. Buka aplikasi Ollama lalu klik Test lagi.`,
       );
     }
     throw new ProviderError(
       "request_failed",
-      `Ollama offline di ${baseUrl}. Jalankan aplikasi Ollama terlebih dahulu.`,
+      `Ollama offline di ${baseUrl}. Pasang atau jalankan aplikasi Ollama terlebih dahulu.`,
     );
   }
 
-  if (!tagsRes.ok) {
-    throw classifyHttpError(
-      tagsRes.status,
-      `Ollama gagal diakses (${tagsRes.status}).`,
-    );
-  }
-
-  const data = (await tagsRes.json().catch(() => ({}))) as {
-    models?: Array<{ name?: string }>;
-  };
-  const installed = (data.models ?? [])
-    .map((m) => m.name)
-    .filter((name): name is string => Boolean(name));
-
+  let resolvedModel = input.model;
   if (installed.length > 0) {
-    const wanted = input.model.toLowerCase();
-    const matched = installed.some(
-      (name) =>
-        name.toLowerCase() === wanted ||
-        name.toLowerCase().startsWith(`${wanted}:`),
-    );
-    if (!matched) {
+    const matched = matchInstalledModel(input.model, installed);
+    if (matched) {
+      resolvedModel = matched;
+    } else {
       throw new ProviderError(
         "model_not_available",
         `Model "${input.model}" belum di-pull di Ollama. Tersedia: ${installed.slice(0, 4).join(", ")}`,
@@ -412,7 +399,7 @@ export async function testOllamaProvider(input: {
 
   return {
     provider: "ollama" as const,
-    model: input.model,
+    model: resolvedModel,
     message: "OK",
     latencyMs: 0,
   };

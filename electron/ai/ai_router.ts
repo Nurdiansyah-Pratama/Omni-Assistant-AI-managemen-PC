@@ -1,6 +1,12 @@
 import type { VisionMode } from "../vision";
-import { getVisionSettings, type VisionProvider } from "../visionSettings";
 import {
+  getPublicVisionSettings,
+  getVisionSettings,
+  updateProviderRuntimeState,
+  type VisionProvider,
+} from "../visionSettings";
+import {
+  PROVIDER_FALLBACK_MODELS,
   ProviderError,
   type AiProvider,
   type ChatProviderInput,
@@ -12,7 +18,11 @@ import {
 import { logAiEvent, providerLabel } from "./ai_logger";
 import { normalizeChatMessages } from "./prompt_builder";
 import { requestOpenAIProvider, testOpenAIProvider } from "./openai_provider";
-import { requestGeminiProvider, testGeminiProvider } from "./gemini_provider";
+import {
+  discoverGeminiModels,
+  requestGeminiProvider,
+  testGeminiProvider,
+} from "./gemini_provider";
 import {
   requestAnthropicProvider,
   testAnthropicProvider,
@@ -46,9 +56,61 @@ import {
   parseNaturalTaskInstruction,
 } from "../task_scheduler";
 
-const REQUEST_TIMEOUT_MS = 60_000;
-const TEST_TIMEOUT_MS = 15_000;
+const CLOUD_FAST_FALLBACK_TIMEOUT_MS = 22_000;
+const CLOUD_SOLO_TIMEOUT_MS = 45_000;
+const OLLAMA_TIMEOUT_MS = 120_000;
+const TEST_TIMEOUT_MS = 22_000;
 const MAX_TOOL_STEPS = 2;
+
+const providerCooldowns: Partial<
+  Record<AiProvider, { until: number; status: ProviderStatusCode; reason: string }>
+> = {};
+
+export function clearProviderCooldown(provider?: AiProvider) {
+  if (!provider) {
+    delete providerCooldowns.openai;
+    delete providerCooldowns.gemini;
+    delete providerCooldowns.anthropic;
+    delete providerCooldowns.huggingface;
+    delete providerCooldowns.ollama;
+    return;
+  }
+  delete providerCooldowns[provider];
+}
+
+function markProviderCooldown(
+  provider: AiProvider,
+  status: ProviderStatusCode,
+  reason: string,
+) {
+  // Never place Ollama on long cooldown since it's the local offline safety net
+  if (provider === "ollama") return;
+  const durationMs =
+    status === "invalid_api_key"
+      ? 30 * 60_000
+      : status === "quota_exceeded"
+        ? 10 * 60_000
+        : status === "timeout" || status === "request_failed"
+          ? 2 * 60_000
+          : 0;
+  if (durationMs > 0) {
+    providerCooldowns[provider] = {
+      until: Date.now() + durationMs,
+      status,
+      reason,
+    };
+  }
+}
+
+function getActiveCooldown(provider: AiProvider) {
+  const entry = providerCooldowns[provider];
+  if (!entry) return null;
+  if (Date.now() >= entry.until) {
+    delete providerCooldowns[provider];
+    return null;
+  }
+  return entry;
+}
 
 export interface AiChatRequest {
   messages: unknown;
@@ -142,15 +204,61 @@ function providerOrder(input: {
   if (input.selected !== "auto") return [input.selected];
 
   if (input.requiresVision) {
-    return ["openai", "gemini", "anthropic", "ollama"];
+    return ["gemini", "openai", "anthropic", "ollama"];
   }
   if (input.mode === "coding") {
     return ["anthropic", "openai", "gemini", "huggingface", "ollama"];
   }
   if (input.mode === "design") {
-    return ["gemini", "anthropic", "openai", "ollama", "huggingface"];
+    return ["gemini", "anthropic", "openai", "huggingface", "ollama"];
   }
-  return ["openai", "gemini", "anthropic", "ollama", "huggingface"];
+  return ["gemini", "openai", "anthropic", "huggingface", "ollama"];
+}
+
+async function runProviderWithModelRecovery(
+  provider: AiProvider,
+  input: ChatProviderInput,
+  onDelta?: StreamCallback,
+): Promise<ChatProviderResult> {
+  try {
+    return await runProvider(provider, input, onDelta);
+  } catch (error) {
+    const mapped = mapError(error, false);
+    if (mapped.status !== "model_not_available" || provider === "ollama") {
+      throw error;
+    }
+
+    const discovered =
+      provider === "gemini"
+        ? await discoverGeminiModels({
+            apiKey: input.apiKey,
+            signal: input.signal,
+          })
+        : [];
+    const fallbackList = Array.from(
+      new Set([...discovered, ...PROVIDER_FALLBACK_MODELS[provider]]),
+    ).filter((m) => m.toLowerCase() !== input.model.toLowerCase());
+
+    let lastErr: unknown = error;
+    for (const candidateModel of fallbackList.slice(0, 2)) {
+      try {
+        const res = await runProvider(
+          provider,
+          { ...input, model: candidateModel },
+          onDelta,
+        );
+        updateProviderRuntimeState(provider, { resolvedModel: candidateModel });
+        return res;
+      } catch (retryErr) {
+        lastErr = retryErr;
+        const retryMapped = mapError(retryErr, false);
+        if (retryMapped.status !== "model_not_available") {
+          throw retryErr;
+        }
+      }
+    }
+    throw lastErr;
+  }
 }
 
 function mapError(error: unknown, externalAborted?: boolean) {
@@ -353,21 +461,65 @@ export async function requestAiChat(
   }
 
   const settings = getVisionSettings();
-  const candidates = providerOrder({
+  const publicSettings = getPublicVisionSettings();
+  const baseCandidates = providerOrder({
     selected: settings.provider,
     mode,
     requiresVision: request.requiresVision,
   }).filter((provider) => providerIsConfigured(provider, settings));
 
-  // Hybrid auto-fallback: in "auto" mode, if Ollama is installed locally,
-  // include it as offline fallback automatically even if cloud keys aren't set or fail.
-  if (settings.provider === "auto" && !candidates.includes("ollama")) {
+  // Hybrid auto-fallback: in "auto" mode, ALWAYS include Ollama Lokal as fallback
+  // whenever Ollama is installed with models on this laptop.
+  let hasLocalOllama = baseCandidates.includes("ollama");
+  if (settings.provider === "auto" && !hasLocalOllama) {
     const localOllama = await detectOllamaStatus(settings.ollamaBaseUrl).catch(
       () => null,
     );
     if (localOllama && localOllama.installed && localOllama.models.length > 0) {
-      candidates.push("ollama");
+      baseCandidates.push("ollama");
+      hasLocalOllama = true;
     }
+  }
+
+  // Smart Auto ordering:
+  // 1) Healthy "connected" cloud providers first
+  // 2) Healthy untested cloud providers second
+  // 3) Ollama Lokal (reliable offline fallback when quota/key fails)
+  // 4) Cooled-down / previously invalid or quota-exhausted cloud providers only if no Ollama
+  let candidates = baseCandidates;
+  if (settings.provider === "auto") {
+    const cloudHealthyConnected: AiProvider[] = [];
+    const cloudHealthyOther: AiProvider[] = [];
+    const cloudCooledDown: AiProvider[] = [];
+    let includeOllama = false;
+
+    for (const p of baseCandidates) {
+      if (p === "ollama") {
+        includeOllama = true;
+        continue;
+      }
+      const cooldown = getActiveCooldown(p);
+      const savedStatus = publicSettings.providerStatus[p]?.status;
+      if (cooldown) {
+        cloudCooledDown.push(p);
+      } else if (savedStatus === "connected") {
+        cloudHealthyConnected.push(p);
+      } else if (
+        savedStatus === "invalid_api_key" ||
+        savedStatus === "quota_exceeded"
+      ) {
+        cloudCooledDown.push(p);
+      } else {
+        cloudHealthyOther.push(p);
+      }
+    }
+
+    candidates = [
+      ...cloudHealthyConnected,
+      ...cloudHealthyOther,
+      ...(includeOllama ? (["ollama"] as AiProvider[]) : []),
+      ...cloudCooledDown,
+    ];
   }
 
   logAiEvent("chat_request", {
@@ -440,13 +592,28 @@ export async function requestAiChat(
 
   const toolsAllowed = Boolean(settings.agenticToolsEnabled && !request.disableTools);
   let lastError: ProviderError | null = null;
+  let failedProviderNote: string | null = null;
 
   for (const [index, provider] of candidates.entries()) {
     const apiKey = providerKey(provider, settings);
     if (!apiKey && provider !== "ollama") continue;
 
     const model = providerModel(provider, settings);
-    const { controller, cleanup } = withTimeout(REQUEST_TIMEOUT_MS, options?.signal);
+    const hasMoreFallbacks = index < candidates.length - 1;
+    const timeoutMs =
+      provider === "ollama"
+        ? OLLAMA_TIMEOUT_MS
+        : hasMoreFallbacks
+          ? CLOUD_FAST_FALLBACK_TIMEOUT_MS
+          : CLOUD_SOLO_TIMEOUT_MS;
+    const { controller, cleanup } = withTimeout(timeoutMs, options?.signal);
+
+    if (index > 0 && failedProviderNote) {
+      options?.onEvent?.({
+        type: "status",
+        status: `${failedProviderNote} → beralih otomatis ke ${providerLabel(provider)}...`,
+      });
+    }
 
     try {
       logAiEvent("provider_selected", { provider, model });
@@ -462,7 +629,7 @@ export async function requestAiChat(
           options?.onEvent,
         );
 
-        const result = await runProvider(
+        const result = await runProviderWithModelRecovery(
           provider,
           {
             apiKey,
@@ -513,6 +680,18 @@ export async function requestAiChat(
         throw new ProviderError("request_failed", "AI tidak menghasilkan jawaban akhir.");
       }
 
+      // Mark provider as healthy & Connected in persistent settings!
+      clearProviderCooldown(provider);
+      updateProviderRuntimeState(provider, {
+        status: {
+          status: "connected",
+          message: `${providerLabel(provider)} Connected`,
+          latencyMs: finalResult.latencyMs,
+          testedAt: new Date().toISOString(),
+        },
+        resolvedModel: finalResult.model,
+      });
+
       if (index > 0) {
         logAiEvent("fallback_used", {
           provider,
@@ -521,12 +700,14 @@ export async function requestAiChat(
         });
       }
 
+      const fallbackHeader =
+        index > 0
+          ? `_[Fallback otomatis${failedProviderNote ? ` (${failedProviderNote})` : ""} → **${providerLabel(provider)}** \`${finalResult.model}\`]_\n\n`
+          : "";
+
       return {
         ok: true,
-        message:
-          index > 0
-            ? `[Fallback: ${providerLabel(provider)}]\n${finalResult.message}`
-            : finalResult.message,
+        message: `${fallbackHeader}${finalResult.message}`,
         provider,
         model: finalResult.model,
         latencyMs: Date.now() - startedAll,
@@ -544,6 +725,19 @@ export async function requestAiChat(
         };
       }
       lastError = mapError(error, false);
+      markProviderCooldown(provider, lastError.status, lastError.message);
+      updateProviderRuntimeState(provider, {
+        status: {
+          status:
+            lastError.status === "missing_api_key"
+              ? "offline"
+              : lastError.status,
+          message: lastError.message,
+          latencyMs: null,
+          testedAt: new Date().toISOString(),
+        },
+      });
+      failedProviderNote = `${providerLabel(provider)}: ${lastError.message}`;
       logAiEvent("api_error", {
         provider,
         model,
@@ -596,39 +790,107 @@ export async function testProvider(
     };
   }
 
-  const { controller, cleanup } = withTimeout(TEST_TIMEOUT_MS);
+  const { controller, cleanup } = withTimeout(
+    provider === "ollama" ? 25_000 : TEST_TIMEOUT_MS,
+  );
 
-  try {
+  const runSingleTest = async (testModel: string) => {
     if (provider === "openai") {
-      await testOpenAIProvider({ apiKey, model, signal: controller.signal });
-    } else if (provider === "gemini") {
-      await testGeminiProvider({ apiKey, model, signal: controller.signal });
-    } else if (provider === "anthropic") {
-      await testAnthropicProvider({ apiKey, model, signal: controller.signal });
-    } else if (provider === "ollama") {
-      await testOllamaProvider({
-        baseUrl: settings.ollamaBaseUrl,
-        model,
-        signal: controller.signal,
-      });
-    } else {
-      await testHuggingFaceProvider({
+      return testOpenAIProvider({
         apiKey,
-        model,
+        model: testModel,
         signal: controller.signal,
       });
     }
+    if (provider === "gemini") {
+      return testGeminiProvider({
+        apiKey,
+        model: testModel,
+        signal: controller.signal,
+      });
+    }
+    if (provider === "anthropic") {
+      return testAnthropicProvider({
+        apiKey,
+        model: testModel,
+        signal: controller.signal,
+      });
+    }
+    if (provider === "ollama") {
+      return testOllamaProvider({
+        baseUrl: settings.ollamaBaseUrl,
+        model: testModel,
+        signal: controller.signal,
+      });
+    }
+    return testHuggingFaceProvider({
+      apiKey,
+      model: testModel,
+      signal: controller.signal,
+    });
+  };
+
+  try {
+    let resolvedModel = model;
+    try {
+      const res = await runSingleTest(model);
+      if (res?.model) resolvedModel = res.model;
+    } catch (firstErr) {
+      const firstMapped = mapError(firstErr);
+      if (firstMapped.status !== "model_not_available" || provider === "ollama") {
+        throw firstErr;
+      }
+
+      // Auto-discover & retry with working production models so valid API keys become Connected immediately!
+      const discovered =
+        provider === "gemini"
+          ? await discoverGeminiModels({ apiKey, signal: controller.signal })
+          : [];
+      const candidatesToTry = Array.from(
+        new Set([...discovered, ...PROVIDER_FALLBACK_MODELS[provider]]),
+      ).filter((m) => m.toLowerCase() !== model.toLowerCase());
+
+      let recovered = false;
+      let retryErr: unknown = firstErr;
+      for (const fallbackModel of candidatesToTry.slice(0, 3)) {
+        try {
+          const res = await runSingleTest(fallbackModel);
+          resolvedModel = res?.model || fallbackModel;
+          recovered = true;
+          break;
+        } catch (err) {
+          retryErr = err;
+          const mappedRetry = mapError(err);
+          if (mappedRetry.status !== "model_not_available") {
+            throw err;
+          }
+        }
+      }
+      if (!recovered) throw retryErr;
+    }
 
     const latencyMs = Date.now() - startedAt;
-    logAiEvent("api_test", { provider, model, status: "connected", latencyMs });
+    clearProviderCooldown(provider);
+    logAiEvent("api_test", {
+      provider,
+      model: resolvedModel,
+      status: "connected",
+      latencyMs,
+    });
+
+    const autoSwitched =
+      resolvedModel.toLowerCase() !== model.toLowerCase()
+        ? ` (auto-pilih model: ${resolvedModel})`
+        : "";
 
     return {
       provider,
       ok: true,
       status: "connected",
-      message: `${providerLabel(provider)} Connected`,
+      message: `${providerLabel(provider)} Connected${autoSwitched}`,
       latencyMs,
       testedAt: new Date().toISOString(),
+      resolvedModel,
     };
   } catch (error) {
     const mapped = mapError(error);

@@ -35,6 +35,7 @@ export interface ProviderTestResult {
   message: string;
   latencyMs: number | null;
   testedAt: string;
+  resolvedModel?: string;
 }
 
 export interface VisionSettings {

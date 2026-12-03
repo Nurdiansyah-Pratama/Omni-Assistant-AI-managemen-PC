@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   AiProvider,
   ProviderTestResult,
@@ -14,9 +14,9 @@ const offline = {
 
 const fallbackSettings: VisionSettings = {
   provider: "auto",
-  openaiModel: "gpt-6.1-terra",
-  geminiModel: "gemini-3.8-flash",
-  anthropicModel: "claude-sonnet-5-5",
+  openaiModel: "gpt-4.1-mini",
+  geminiModel: "gemini-2.5-flash",
+  anthropicModel: "claude-sonnet-4-5",
   huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
   ollamaModel: "qwen3:4b",
   ollamaBaseUrl: "http://127.0.0.1:11434",
@@ -48,6 +48,14 @@ export function useVisionSettings() {
   const [settings, setSettings] =
     useState<VisionSettings>(fallbackSettings);
   const [isLoading, setIsLoading] = useState(true);
+
+  const refresh = useCallback(async () => {
+    if (!window.assistant?.getVisionSettings) return;
+    try {
+      const next = await window.assistant.getVisionSettings();
+      setSettings(next);
+    } catch {}
+  }, []);
 
   useEffect(() => {
     window.assistant
@@ -96,5 +104,5 @@ export function useVisionSettings() {
               ? true
               : settings.hasHuggingFaceApiKey;
 
-  return { settings, isConfigured, isLoading, save, removeKey, testProvider };
+  return { settings, isConfigured, isLoading, refresh, save, removeKey, testProvider };
 }
