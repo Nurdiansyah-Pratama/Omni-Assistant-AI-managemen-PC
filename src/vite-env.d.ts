@@ -101,6 +101,9 @@ declare global {
       ) => Promise<AutomationSettings>;
       setFanMode: (mode: FanMode) => Promise<void>;
       setBatteryMode: (mode: BatteryMode) => Promise<void>;
+      restoreAutoControl: (
+        target?: "all" | "fan" | "battery",
+      ) => Promise<{ message: string }>;
       openMyAsus: () => Promise<void>;
       setSamsungMode: (mode: SamsungMode) => Promise<void>;
       openSamsungMagician: () => Promise<void>;

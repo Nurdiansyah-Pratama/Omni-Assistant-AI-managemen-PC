@@ -10,6 +10,7 @@ import { getSafetySettings, markActionResult } from "../safety_guard";
 import {
   freeUpMemory,
   getSystemStatus,
+  restoreAutoControl,
   setBatteryMode,
   setFanMode,
   type BatteryMode,
@@ -324,6 +325,9 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
       case "set_fan_mode": {
         const rawMode = String(call.args.mode ?? "").toLowerCase();
         const mode: FanMode = rawMode === "performance" ? "performance" : "standard";
+        const rawDur = Number(call.args.durationMinutes);
+        const durationMinutes =
+          Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 60;
         if (getSafetySettings().paused) {
           return {
             action: {
@@ -334,16 +338,16 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             outputForModel: "Automation sedang Pause di Dashboard.",
           };
         }
-        await setFanMode(mode);
-        markActionResult(`agent:setFanMode:${mode}`, "success", `Fan diubah ke ${mode}`);
-        addDecision(`Agent chat mengubah fan ke ${mode}`);
+        await setFanMode(mode, { isManual: true, durationMinutes });
+        markActionResult(`agent:setFanMode:${mode}`, "success", `Fan diubah ke ${mode} (${durationMinutes} mnt)`);
+        addDecision(`Agent chat mengubah fan ke ${mode} (${durationMinutes} mnt)`);
         return {
           action: {
             tool,
-            summary: `Mode kipas diubah ke ${mode}`,
+            summary: `Mode kipas → ${mode === "performance" ? "Performance" : "Standard"} (${durationMinutes} mnt)`,
             ok: true,
           },
-          outputForModel: `Mode kipas berhasil diubah ke ${mode}.`,
+          outputForModel: `Mode kipas berhasil diubah ke ${mode === "performance" ? "Performance" : "Standard"} selama ${durationMinutes} menit. Setelah selesai akan otomatis kembali ke kontrol otomatis Omni (atau bisa langsung balik otomatis kapan saja bila user bilang "balik otomatis").`,
         };
       }
 
@@ -351,6 +355,9 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
         const rawMode = String(call.args.mode ?? "").toLowerCase();
         const mode: BatteryMode =
           rawMode === "full" || rawMode === "lifespan" ? rawMode : "balanced";
+        const rawDur = Number(call.args.durationMinutes);
+        const durationMinutes =
+          Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 90;
         if (getSafetySettings().paused) {
           return {
             action: {
@@ -361,16 +368,40 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             outputForModel: "Automation sedang Pause di Dashboard.",
           };
         }
-        await setBatteryMode(mode);
-        markActionResult(`agent:setBatteryMode:${mode}`, "success", `Battery mode -> ${mode}`);
-        addDecision(`Agent chat mengubah baterai ke ${mode}`);
+        await setBatteryMode(mode, true, durationMinutes);
+        const label =
+          mode === "full"
+            ? "Full Capacity (100%)"
+            : mode === "lifespan"
+              ? "Maximum Lifespan (60%)"
+              : "Balanced (80%)";
+        markActionResult(`agent:setBatteryMode:${mode}`, "success", `Battery mode -> ${label} (${durationMinutes} mnt)`);
+        addDecision(`Agent chat mengubah baterai ke ${label} (${durationMinutes} mnt)`);
         return {
           action: {
             tool,
-            summary: `Battery Health Charging diubah ke ${mode}`,
+            summary: `Baterai → ${label} (${durationMinutes} mnt)`,
             ok: true,
           },
-          outputForModel: `Battery Health Charging berhasil diubah ke mode ${mode}.`,
+          outputForModel: `Mode baterai berhasil diubah ke ${label} selama ${durationMinutes} menit, setelah itu otomatis kembali ke proteksi otomatis Omni (atau user bisa bilang "balik otomatis" kapan saja).`,
+        };
+      }
+
+      case "restore_auto_control": {
+        const rawTarget = String(call.args.target ?? "all").toLowerCase();
+        const target: "all" | "fan" | "battery" =
+          rawTarget === "fan" || rawTarget === "battery" ? rawTarget : "all";
+        const res = restoreAutoControl(target);
+        if (target === "all") {
+          await setDashboardManualProfile(null).catch(() => {});
+        }
+        return {
+          action: {
+            tool,
+            summary: res.message,
+            ok: true,
+          },
+          outputForModel: `${res.message} Omni sekarang kembali mengatur kipas, baterai, dan profil secara otomatis menyesuaikan suhu & beban kerja laptop.`,
         };
       }
 
@@ -886,6 +917,7 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
         "- `/tips [kipas|paste|pad|baterai]` — Panduan bersihkan kipas & rekomendasi thermal paste/pad terbaik",
         "- `/done <kipas|paste|storage|update|baterai>` — Tandai perawatan selesai & reset jadwal",
         "- `/startup [on|off]` — Cek atau aktifkan/matikan Omni di Windows Startup Apps",
+        "- `/otomatis` — Kembalikan kipas, baterai & profil ke mode otomatis penuh Omni",
         "- `/taskmgr` — Inspeksi Task Manager, Startup Apps, file temp & status Microsoft PC Manager",
         "- `/pcmanager` — Buka aplikasi Microsoft PC Manager",
         "- `/apps [nama]` — Cari aplikasi terpasang di Windows",
@@ -1147,6 +1179,18 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
     };
   }
 
+  if (cmd === "/otomatis" || cmd === "/auto-reset") {
+    const res = await executeAgentTool({
+      name: "restore_auto_control",
+      args: { target: "all" },
+    });
+    return {
+      handled: true,
+      message: `${res.outputForModel}`,
+      toolActions: [res.action],
+    };
+  }
+
   if (cmd === "/ram") {
     const res = await freeUpMemory();
     addDecision(`Slash command /ram: ${res.message}`);
@@ -1210,4 +1254,178 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
   }
 
   return { handled: false };
+}
+
+function extractInlineDurationMinutes(text: string): number | undefined {
+  const jamMatch = text.match(
+    /(?:selama|untuk|buat|sekitar|dulu)?\s*(\d+(?:[.,]\d+)?)\s*(?:jam|hour|hr)\b/i,
+  );
+  if (jamMatch) {
+    const val = Number(jamMatch[1].replace(",", "."));
+    if (Number.isFinite(val) && val > 0) return Math.round(val * 60);
+  }
+  if (/\bsejam\b/i.test(text)) return 60;
+  const menitMatch = text.match(
+    /(?:selama|untuk|buat|sekitar|dulu)?\s*(\d+)\s*(?:menit|mnt|min)\b/i,
+  );
+  if (menitMatch) {
+    const val = Number(menitMatch[1]);
+    if (Number.isFinite(val) && val > 0) return val;
+  }
+  if (/\b(sebentar|bentar)\b/i.test(text)) return 30;
+  return undefined;
+}
+
+/**
+ * Handles direct natural Indonesian/English chat commands for changing fan mode,
+ * battery mode, or returning to full automatic control — works instantly both
+ * online and offline without requiring rigid preset buttons.
+ */
+export async function tryHandleDirectChatSystemControl(
+  rawContent: string,
+): Promise<{
+  handled: boolean;
+  message?: string;
+  toolActions?: ExecutedToolAction[];
+}> {
+  const trimmed = rawContent.trim();
+  if (!trimmed || trimmed.startsWith("/") || trimmed.length > 260) {
+    return { handled: false };
+  }
+
+  const text = trimmed.toLowerCase();
+
+  // Leave questions & explanations to the AI
+  if (
+    /^(apa|apakah|kenapa|mengapa|bagaimana|gimana|jelaskan|bedanya|lebih\s+bagus|mana\s+yang|rekomendasi)\b/.test(
+      text,
+    ) ||
+    (trimmed.endsWith("?") &&
+      !/\b(ganti|ubah|pindah|set|atur|kenceng|pelan|turun|naik|balik|kembalikan|cas\s+penuh|aktifkan)\b/.test(
+        text,
+      ))
+  ) {
+    return { handled: false };
+  }
+
+  // Leave conditional / future-scheduled instructions to the Task Scheduler
+  if (
+    /\b(kalau|kalo|jika|saat|ketika|bila|pas\s+baterai|setelah\s+\d|tunggu\s+\d|biarkan\s+\d|biarin\s+\d|\d+\s*(?:menit|jam)\s+lagi)\b/.test(
+      text,
+    )
+  ) {
+    return { handled: false };
+  }
+
+  // 1. Restore full automatic control ("balik ke otomatis lagi", "mode otomatis aja", dll.)
+  const wantsRestoreAuto =
+    /\b(balik\w*\s+(?:ke\s+)?(?:mode\s+)?(?:otomatis|auto)|kembalikan\s+(?:ke\s+)?(?:mode\s+)?(?:otomatis|auto)|mode\s+(?:otomatis|auto)\s+(?:aja|saja|lagi)|atur\s+otomatis\s+(?:aja|lagi)|serahkan\s+ke\s+(?:otomatis|omni)|terserah\s+(?:kamu|omni))\b/.test(
+      text,
+    );
+
+  if (wantsRestoreAuto) {
+    const mentionsFan = /\b(kipas|fan)\b/.test(text);
+    const mentionsBat = /\b(baterai|batre|batrai|battery|cas)\b/.test(text);
+    const target: "all" | "fan" | "battery" =
+      mentionsFan && !mentionsBat
+        ? "fan"
+        : mentionsBat && !mentionsFan
+          ? "battery"
+          : "all";
+
+    const res = await executeAgentTool({
+      name: "restore_auto_control",
+      args: { target },
+    });
+    return {
+      handled: true,
+      message: `Siap! ${res.outputForModel}`,
+      toolActions: [res.action],
+    };
+  }
+
+  // 2. Direct Fan and/or Battery Mode Control
+  const hasActionIntent =
+    /\b(ganti|ubah|pindah\w*|set|atur|nyala\w*|kenceng\w*|kencang\w*|pelan\w*|turun\w*|naik\w*|bikin|buat|pakai|pake|aktifkan|cas|charge|ngecas|mode)\b/.test(
+      text,
+    );
+  if (!hasActionIntent) {
+    return { handled: false };
+  }
+
+  const durationMinutes = extractInlineDurationMinutes(text);
+
+  let targetFan: FanMode | null = null;
+  if (/\b(kipas|fan)\b/.test(text)) {
+    if (/\b(performance|kencang|kenceng|maksimal|turbo|ngebut|tinggi|full\s*speed)\b/.test(text)) {
+      targetFan = "performance";
+    } else if (/\b(standard|standar|normal|pelan|senyap|silent|kalem|rendah|turun|adem)\b/.test(text)) {
+      targetFan = "standard";
+    }
+  }
+
+  let targetBattery: BatteryMode | null = null;
+  const mentionsBatteryContext =
+    /\b(baterai|batre|batrai|battery|cas|charge|ngecas|balanced|lifespan|full\s*capacity)\b/.test(
+      text,
+    );
+  if (mentionsBatteryContext) {
+    if (/\b(full\s*capacity|mode\s*full|cas\s*penuh|penuh\s*dulu|baterai\s*(?:ke\s*)?full|100\s*%)\b/.test(text)) {
+      targetBattery = "full";
+    } else if (/\b(balanced|seimbang|80\s*%)\b/.test(text)) {
+      targetBattery = "balanced";
+    } else if (/\b(lifespan|maximum\s*lifespan|awet|60\s*%)\b/.test(text)) {
+      targetBattery = "lifespan";
+    }
+  }
+
+  if (!targetFan && !targetBattery) {
+    return { handled: false };
+  }
+
+  const actions: ExecutedToolAction[] = [];
+  const replies: string[] = [];
+
+  if (targetFan) {
+    const fanRes = await executeAgentTool({
+      name: "set_fan_mode",
+      args: { mode: targetFan, durationMinutes },
+    });
+    actions.push(fanRes.action);
+    replies.push(
+      fanRes.action.ok
+        ? `- **Kipas:** diubah ke **${targetFan === "performance" ? "Performance" : "Standard"}** (${durationMinutes ?? 60} menit, setelah itu otomatis balik ke mode auto).`
+        : `- **Kipas gagal diubah:** ${fanRes.action.summary}`,
+    );
+  }
+
+  if (targetBattery) {
+    const batRes = await executeAgentTool({
+      name: "set_battery_mode",
+      args: { mode: targetBattery, durationMinutes },
+    });
+    actions.push(batRes.action);
+    const label =
+      targetBattery === "full"
+        ? "Full Capacity (100%)"
+        : targetBattery === "lifespan"
+          ? "Maximum Lifespan (60%)"
+          : "Balanced (80%)";
+    replies.push(
+      batRes.action.ok
+        ? `- **Baterai:** diubah ke **${label}** (${durationMinutes ?? 90} menit, setelah itu otomatis balik ke proteksi auto).`
+        : `- **Baterai gagal diubah:** ${batRes.action.summary}`,
+    );
+  }
+
+  const anyOk = actions.some((a) => a.ok);
+  const footer = anyOk
+    ? `\n\n_Kapan saja Anda tidak membutuhkannya lagi, cukup bilang **"balik otomatis"** dan Omni langsung mengambil alih otomatis sesuai kondisi laptop._`
+    : `\n\n_Pastikan Omni dijalankan sebagai **Administrator** (klik kanan Omni Assistant.exe → Run as administrator) agar kontrol ASUS WMI diizinkan Windows._`;
+
+  return {
+    handled: true,
+    message: `${anyOk ? "Siap! Sudah saya atur sesuai permintaan Anda:" : "Permintaan belum bisa diterapkan:"}\n${replies.join("\n")}${footer}`,
+    toolActions: actions,
+  };
 }

@@ -79,6 +79,10 @@ export interface SystemStatus {
   workloadSummary: string;
   heavyAppCount: number;
   batteryFullCountdownMinutes: number | null;
+  activeOverrides: {
+    fan: { mode: FanMode; remainingMinutes: number } | null;
+    battery: { mode: BatteryMode; remainingMinutes: number } | null;
+  };
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;
@@ -152,6 +156,10 @@ let lastMemoryCleanupAt = 0;
 let lastAppliedBatteryMode: BatteryMode | null = null;
 let lastAppliedFanMode: FanMode | null = null;
 let manualFullOverrideUntil = 0;
+let manualBatteryOverrideUntil = 0;
+let manualBatteryOverrideMode: BatteryMode | null = null;
+let manualFanOverrideUntil = 0;
+let manualFanOverrideMode: FanMode | null = null;
 let batteryFullReachedAt: number | null = null;
 let batteryFullNotified = false;
 let heavyLoadStreak = 0;
@@ -162,7 +170,9 @@ let prevCpuTotals: { idle: number; total: number } | null = null;
 
 const MEMORY_CLEANUP_COOLDOWN_MS = 10 * 60 * 1000;
 const BATTERY_AUTO_COOLDOWN_MS = 10 * 60 * 1000;
-const MANUAL_FULL_GRACE_MS = 15 * 60 * 1000;
+const DEFAULT_MANUAL_FAN_OVERRIDE_MINUTES = 60;
+const DEFAULT_MANUAL_BATTERY_OVERRIDE_MINUTES = 90;
+const CRITICAL_THERMAL_OVERRIDE_C = 93;
 const BATTERY_GUARD_POLL_MS = 45_000;
 const GPU_HEARTBEAT_MS = 60_000;
 
@@ -694,32 +704,130 @@ async function setAsusDevice(deviceId: number, value: number) {
   }
 }
 
-export async function setFanMode(mode: FanMode) {
+function getActiveOverridesSnapshot() {
+  const now = Date.now();
+  const fanActive =
+    manualFanOverrideMode !== null && manualFanOverrideUntil > now
+      ? {
+          mode: manualFanOverrideMode,
+          remainingMinutes: Math.max(
+            1,
+            Math.ceil((manualFanOverrideUntil - now) / 60_000),
+          ),
+        }
+      : null;
+  const batteryActive =
+    manualBatteryOverrideMode !== null && manualBatteryOverrideUntil > now
+      ? {
+          mode: manualBatteryOverrideMode,
+          remainingMinutes: Math.max(
+            1,
+            Math.ceil((manualBatteryOverrideUntil - now) / 60_000),
+          ),
+        }
+      : null;
+  return { fan: fanActive, battery: batteryActive };
+}
+
+export async function setFanMode(
+  mode: FanMode,
+  options?: { isManual?: boolean; durationMinutes?: number },
+) {
   const value = mode === "performance" ? 2 : 0;
   await setAsusDevice(ASUS_DEVICE.thermalPolicyVivo, value);
   lastAppliedFanMode = mode;
   lastFanChangeAt = Date.now();
-  lastAction =
-    mode === "performance"
-      ? "Fan diubah ke Performance."
-      : "Fan dikembalikan ke Standard.";
+  if (options?.isManual) {
+    const mins = Math.max(
+      5,
+      Math.min(
+        720,
+        Math.round(options.durationMinutes ?? DEFAULT_MANUAL_FAN_OVERRIDE_MINUTES),
+      ),
+    );
+    manualFanOverrideMode = mode;
+    manualFanOverrideUntil = Date.now() + mins * 60_000;
+    lastAction = `Fan diubah ke ${mode === "performance" ? "Performance" : "Standard"} sesuai permintaan Anda (${mins} mnt, lalu balik otomatis).`;
+  } else {
+    lastAction =
+      mode === "performance"
+        ? "Fan diubah ke Performance."
+        : "Fan dikembalikan ke Standard.";
+  }
   lastError = "";
 }
 
-export async function setBatteryMode(mode: BatteryMode, isManual = false) {
+export async function setBatteryMode(
+  mode: BatteryMode,
+  isManual = false,
+  durationMinutes?: number,
+) {
   const value = mode === "lifespan" ? 60 : mode === "balanced" ? 80 : 100;
   await setAsusDevice(ASUS_DEVICE.batteryLimit, value);
   lastAppliedBatteryMode = mode;
-  if (mode === "full" && isManual) {
-    manualFullOverrideUntil = Date.now() + MANUAL_FULL_GRACE_MS;
-    batteryFullReachedAt = null;
-    batteryFullNotified = false;
-  } else if (mode !== "full") {
-    batteryFullReachedAt = null;
-    batteryFullNotified = false;
+  if (isManual) {
+    const mins = Math.max(
+      5,
+      Math.min(
+        720,
+        Math.round(durationMinutes ?? DEFAULT_MANUAL_BATTERY_OVERRIDE_MINUTES),
+      ),
+    );
+    manualBatteryOverrideMode = mode;
+    manualBatteryOverrideUntil = Date.now() + mins * 60_000;
+    if (mode === "full") {
+      manualFullOverrideUntil = manualBatteryOverrideUntil;
+      batteryFullReachedAt = null;
+      batteryFullNotified = false;
+    } else {
+      manualFullOverrideUntil = 0;
+      batteryFullReachedAt = null;
+      batteryFullNotified = false;
+    }
+    const label =
+      mode === "lifespan"
+        ? "Maximum Lifespan (60%)"
+        : mode === "balanced"
+          ? "Balanced (80%)"
+          : "Full Capacity (100%)";
+    lastAction = `Baterai diubah ke ${label} sesuai permintaan Anda (${mins} mnt, lalu balik otomatis).`;
+  } else {
+    if (mode !== "full") {
+      batteryFullReachedAt = null;
+      batteryFullNotified = false;
+    }
+    lastAction = `Battery Health Charging diubah ke ${value}%.`;
   }
-  lastAction = `Battery Health Charging diubah ke ${value}%.`;
   lastError = "";
+}
+
+export function restoreAutoControl(
+  target: "all" | "fan" | "battery" = "all",
+) {
+  if (target === "all" || target === "fan") {
+    manualFanOverrideUntil = 0;
+    manualFanOverrideMode = null;
+  }
+  if (target === "all" || target === "battery") {
+    manualBatteryOverrideUntil = 0;
+    manualBatteryOverrideMode = null;
+    manualFullOverrideUntil = 0;
+  }
+  const scopeLabel =
+    target === "fan"
+      ? "Kipas"
+      : target === "battery"
+        ? "Baterai"
+        : "Kipas & Baterai";
+  lastAction = `🔄 ${scopeLabel} dikembalikan ke mode otomatis penuh Omni.`;
+  lastError = "";
+  addDecision(lastAction);
+  lastFullHardwareCycleAt = 0;
+  void runAutomationCycle();
+  return {
+    message: lastAction,
+    activeOverrides: getActiveOverridesSnapshot(),
+  };
 }
 
 function getBatteryFullCountdownMinutes(): number | null {
@@ -839,6 +947,7 @@ export async function getSystemStatus(
         workloadSummary: workload.summary,
         heavyAppCount: workload.heavyAppCount,
         batteryFullCountdownMinutes: getBatteryFullCountdownMinutes(),
+        activeOverrides: getActiveOverridesSnapshot(),
         samsungMagician,
         automationEnabled: automationSettings.enabled,
         lastAction,
@@ -885,6 +994,11 @@ async function evaluateAutoBatteryOnFull(
   const holdMinutes = automationSettings.batteryFullHoldMinutes;
   const now = Date.now();
 
+  // Respect explicit user Full Capacity override window until it expires
+  if (manualFullOverrideUntil > now) {
+    return;
+  }
+
   if (holdMinutes <= 0) {
     await setBatteryMode("balanced", false);
     lastBatteryAutoChangeAt = now;
@@ -929,6 +1043,25 @@ async function runAutomationCycle() {
   }
 
   const now = Date.now();
+
+  // Auto-return expired temporary user overrides back to full autonomous control
+  if (manualFanOverrideUntil > 0 && now >= manualFanOverrideUntil) {
+    manualFanOverrideUntil = 0;
+    manualFanOverrideMode = null;
+    const msg = "🔄 Durasi mode kipas manual selesai — kembali ke kontrol otomatis Omni.";
+    lastAction = msg;
+    addDecision(msg);
+    emitSystemNotice(msg);
+  }
+  if (manualBatteryOverrideUntil > 0 && now >= manualBatteryOverrideUntil) {
+    manualBatteryOverrideUntil = 0;
+    manualBatteryOverrideMode = null;
+    manualFullOverrideUntil = 0;
+    const msg = "🔄 Durasi mode baterai manual selesai — kembali ke proteksi otomatis Omni.";
+    lastAction = msg;
+    addDecision(msg);
+    emitSystemNotice(msg);
+  }
 
   // Tier 1: Zero-cost native OS checks (0 PowerShell spawns, 0ms overhead)
   const totalMemory = os.totalmem();
@@ -1036,7 +1169,12 @@ async function runAutomationCycle() {
       }
     }
 
-    // 2. Adaptive Fan Control (Temperature OR Gaming / Heavy Multi-App Work — NO app whitelist required!)
+    // 2. Adaptive Fan Control (respects temporary user override unless critical thermal >= 93°C)
+    const fanManualOverrideActive =
+      manualFanOverrideUntil > 0 && now < manualFanOverrideUntil;
+    const criticalThermalEmergency =
+      status.temperatureCelsius !== null &&
+      status.temperatureCelsius >= CRITICAL_THERMAL_OVERRIDE_C;
     const tempHot =
       status.temperatureCelsius !== null &&
       status.temperatureCelsius >= automationSettings.hotTemperature;
@@ -1047,11 +1185,16 @@ async function runAutomationCycle() {
 
     if (
       automationSettings.enabled &&
+      (!fanManualOverrideActive || criticalThermalEmergency) &&
       (tempHot || workloadNeedsPerfFan) &&
       status.fanMode !== "performance" &&
       fanCooldownElapsed
     ) {
-      await setFanMode("performance");
+      if (criticalThermalEmergency) {
+        manualFanOverrideUntil = 0;
+        manualFanOverrideMode = null;
+      }
+      await setFanMode("performance", { isManual: false });
       const reason = tempHot
         ? `Suhu CPU ${status.temperatureCelsius?.toFixed(0)}°C`
         : status.workloadSummary;
@@ -1061,6 +1204,7 @@ async function runAutomationCycle() {
       emitSystemNotice(msg);
     } else if (
       automationSettings.enabled &&
+      !fanManualOverrideActive &&
       status.fanMode !== "standard" &&
       fanCooldownElapsed &&
       !isHeavyOrGaming &&
@@ -1070,7 +1214,7 @@ async function runAutomationCycle() {
       (status.cpuLoadPercent === null || status.cpuLoadPercent <= 45) &&
       (status.gpuLoadPercent === null || status.gpuLoadPercent <= 25)
     ) {
-      await setFanMode("standard");
+      await setFanMode("standard", { isManual: false });
       const msg = "🍃 Beban kerja & suhu kembali normal — kipas otomatis dikembalikan ke mode Standard.";
       lastAction = msg;
       addDecision(msg);

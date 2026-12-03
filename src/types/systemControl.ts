@@ -72,6 +72,10 @@ export interface SystemStatus {
   workloadSummary: string;
   heavyAppCount: number;
   batteryFullCountdownMinutes: number | null;
+  activeOverrides?: {
+    fan: { mode: FanMode; remainingMinutes: number } | null;
+    battery: { mode: BatteryMode; remainingMinutes: number } | null;
+  };
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;

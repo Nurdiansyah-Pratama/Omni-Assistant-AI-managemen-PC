@@ -143,18 +143,11 @@ export function SystemControlPanel({
     return () => window.clearInterval(timer);
   }, [loadTasks]);
 
-  const addQuickBatteryRule = async (delayMinutes: number) => {
-    if (!window.assistant?.createScheduledTask) return;
+  const handleRestoreAuto = async (target: "all" | "fan" | "battery" = "all") => {
+    if (!window.assistant?.restoreAutoControl) return;
     setTaskBusy(true);
     try {
-      await window.assistant.createScheduledTask({
-        triggerType: "battery_gte",
-        threshold: 100,
-        delayMinutes,
-        actionType: "set_battery_mode",
-        actionArgs: { mode: "balanced" },
-        repeat: false,
-      });
+      await window.assistant.restoreAutoControl(target);
       await loadTasks();
     } finally {
       setTaskBusy(false);
@@ -548,40 +541,67 @@ export function SystemControlPanel({
         </button>
       </div>
 
-      {/* Smart Conditional & Delayed Tasks ("Bisa Disuruh") */}
+      {/* Chat-First Flexible Control & Auto-Return Status */}
       <div className="mt-3 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="text-xs font-semibold text-slate-800">
-              Perintah Otomatis &amp; Jadwal
+              Kontrol Cerdas via Chat &amp; Jadwal
             </p>
             <p className="text-[10px] text-slate-500">
-              Bisa disuruh langsung via chat (mis. &ldquo;kalo baterai 100% tunggu 1 jam lalu ke balanced&rdquo;).
+              Cukup suruh langsung di chat (ganti kipas, baterai, durasi, atau syarat bebas) — bila tidak diminta, Omni otomatis mengatur sendiri.
             </p>
           </div>
-          <span className="rounded-full bg-white px-2 py-0.5 text-[9px] font-semibold text-indigo-700">
-            {tasks.filter((t) => t.enabled).length} aktif
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-semibold ${
+              status?.activeOverrides?.fan || status?.activeOverrides?.battery
+                ? "bg-amber-100 text-amber-800"
+                : "bg-emerald-100 text-emerald-700"
+            }`}
+          >
+            {status?.activeOverrides?.fan || status?.activeOverrides?.battery
+              ? "Mode Permintaan"
+              : "Otomatis Penuh"}
           </span>
         </div>
 
-        <div className="mt-2 grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={taskBusy}
-            onClick={() => void addQuickBatteryRule(0)}
-            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
-          >
-            + 100% → Balanced langsung
-          </button>
-          <button
-            type="button"
-            disabled={taskBusy}
-            onClick={() => void addQuickBatteryRule(60)}
-            className="rounded-lg border border-indigo-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-50"
-          >
-            + 100% → Tunggu 1 jam → Balanced
-          </button>
-        </div>
+        {(status?.activeOverrides?.fan || status?.activeOverrides?.battery) && (
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-[10px]">
+            <p className="font-semibold text-amber-900">
+              Sedang mengikuti permintaan Anda (akan otomatis kembali ke Auto):
+            </p>
+            <div className="mt-1 space-y-0.5 text-[9px] text-amber-800">
+              {status.activeOverrides.fan && (
+                <p>
+                  • Kipas:{" "}
+                  <strong>
+                    {status.activeOverrides.fan.mode === "performance"
+                      ? "Performance"
+                      : "Standard"}
+                  </strong>{" "}
+                  (kembali otomatis dalam ~{status.activeOverrides.fan.remainingMinutes} mnt)
+                </p>
+              )}
+              {status.activeOverrides.battery && (
+                <p>
+                  • Baterai:{" "}
+                  <strong>
+                    {formatBatteryModeLabel(status.activeOverrides.battery.mode)}
+                  </strong>{" "}
+                  (kembali otomatis dalam ~{status.activeOverrides.battery.remainingMinutes} mnt)
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={taskBusy}
+              onClick={() => void handleRestoreAuto("all")}
+              className="mt-2 w-full rounded-lg bg-slate-900 px-2 py-1 text-[10px] font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
+            >
+              Kembalikan ke Otomatis Sekarang
+            </button>
+          </div>
+        )}
 
         {tasks.length > 0 ? (
           <div className="mt-2 space-y-1.5">
@@ -628,8 +648,11 @@ export function SystemControlPanel({
             ))}
           </div>
         ) : (
-          <p className="mt-2 text-[10px] text-slate-500">
-            Belum ada jadwal aktif. Klik tombol cepat di atas atau ketik langsung di chat!
+          <p className="mt-2 rounded-lg bg-white/80 p-2 text-[10px] leading-relaxed text-slate-600">
+            Contoh langsung di chat: <em>&ldquo;ubah kipas ke performance 30 menit&rdquo;</em>,{" "}
+            <em>&ldquo;cas full dulu 2 jam&rdquo;</em>,{" "}
+            <em>&ldquo;kalau baterai 100% tunggu 1 jam pindah balanced&rdquo;</em>, atau{" "}
+            <em>&ldquo;balik otomatis&rdquo;</em>.
           </p>
         )}
       </div>

@@ -82,6 +82,8 @@ contextBridge.exposeInMainWorld("assistant", {
     ipcRenderer.invoke("system:set-fan-mode", mode),
   setBatteryMode: (mode: string) =>
     ipcRenderer.invoke("system:set-battery-mode", mode),
+  restoreAutoControl: (target?: "all" | "fan" | "battery") =>
+    ipcRenderer.invoke("system:restore-auto", target),
   openMyAsus: () => ipcRenderer.invoke("system:open-myasus"),
   openSamsungMagician: () =>
     ipcRenderer.invoke("system:open-samsung-magician"),

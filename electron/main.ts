@@ -31,6 +31,7 @@ import {
   onSystemNotice,
   openMyAsus,
   openSamsungMagicianApp,
+  restoreAutoControl,
   saveAutomationSettings,
   setBatteryMode,
   setFanMode,
@@ -527,11 +528,21 @@ if (gotSingleInstanceLock) {
       (_event, input: AutomationSettings) => saveAutomationSettings(input),
     );
     ipcMain.handle("system:set-fan-mode", (_event, mode: FanMode) =>
-      setFanMode(mode),
+      setFanMode(mode, { isManual: true }),
     );
     ipcMain.handle(
       "system:set-battery-mode",
       (_event, mode: BatteryMode) => setBatteryMode(mode, true),
+    );
+    ipcMain.handle(
+      "system:restore-auto",
+      (_event, target?: "all" | "fan" | "battery") => {
+        const res = restoreAutoControl(target ?? "all");
+        if (!target || target === "all") {
+          void setDashboardManualProfile(null).catch(() => {});
+        }
+        return res;
+      },
     );
     ipcMain.handle("system:open-myasus", () => openMyAsus());
     ipcMain.handle("system:open-samsung-magician", () =>

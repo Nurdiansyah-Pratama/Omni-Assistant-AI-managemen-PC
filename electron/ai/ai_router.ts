@@ -35,6 +35,7 @@ import {
   executeAgentTool,
   extractToolCall,
   stripToolBlocks,
+  tryHandleDirectChatSystemControl,
   tryHandleLocalSlashCommand,
   type ExecutedToolAction,
 } from "./agent_tools";
@@ -327,6 +328,28 @@ export async function requestAiChat(
         toolActions: [action],
       };
     }
+  }
+
+  // 1c. Handle direct natural system control commands in chat
+  // (e.g. "ubah kipas ke performance 30 menit", "cas full dulu", "balik otomatis")
+  // so users can control fan/battery freely via chat anytime (online or offline).
+  const directControl = await tryHandleDirectChatSystemControl(latestUserText);
+  if (directControl.handled && directControl.message) {
+    if (directControl.toolActions) {
+      for (const action of directControl.toolActions) {
+        options?.onEvent?.({ type: "tool", action });
+      }
+    }
+    options?.onEvent?.({ type: "delta", delta: directControl.message });
+    return {
+      ok: true,
+      message: directControl.message,
+      provider: "local",
+      model: "omni-control",
+      latencyMs: Date.now() - startedAll,
+      fallbackUsed: false,
+      toolActions: directControl.toolActions,
+    };
   }
 
   const settings = getVisionSettings();
