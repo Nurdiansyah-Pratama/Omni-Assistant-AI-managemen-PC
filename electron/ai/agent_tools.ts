@@ -338,7 +338,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             outputForModel: "Automation sedang Pause di Dashboard.",
           };
         }
-        await setFanMode(mode, { isManual: true, durationMinutes });
+        await setFanMode(mode, { isManual: true, durationMinutes, source: "chat" });
         markActionResult(`agent:setFanMode:${mode}`, "success", `Fan diubah ke ${mode} (${durationMinutes} mnt)`);
         addDecision(`Agent chat mengubah fan ke ${mode} (${durationMinutes} mnt)`);
         return {
@@ -368,7 +368,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             outputForModel: "Automation sedang Pause di Dashboard.",
           };
         }
-        await setBatteryMode(mode, true, durationMinutes);
+        await setBatteryMode(mode, true, durationMinutes, "chat");
         const label =
           mode === "full"
             ? "Full Capacity (100%)"

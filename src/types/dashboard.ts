@@ -103,6 +103,7 @@ export interface DecisionSummary {
 export interface DashboardSnapshot {
   context: SystemContext | null;
   profile: ProfileEvaluation | null;
+  manualProfile?: string | null;
   profiles: ProfileRule[];
   workflows: WorkflowRule[];
   workflowLogs: Array<{

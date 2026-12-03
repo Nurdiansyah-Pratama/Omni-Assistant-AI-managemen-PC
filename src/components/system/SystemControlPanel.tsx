@@ -25,6 +25,7 @@ interface SystemControlPanelProps {
   onOpenMyAsus: () => void;
   onSetSamsungMode: (mode: SamsungMode) => void;
   onOpenSamsungMagician: () => void;
+  onSystemChanged?: () => void;
   onClose: () => void;
 }
 
@@ -40,6 +41,7 @@ export function SystemControlPanel({
   onOpenMyAsus,
   onSetSamsungMode,
   onOpenSamsungMagician,
+  onSystemChanged,
   onClose,
 }: SystemControlPanelProps) {
   const [draft, setDraft] = useState(settings);
@@ -149,6 +151,7 @@ export function SystemControlPanel({
     try {
       await window.assistant.restoreAutoControl(target);
       await loadTasks();
+      onSystemChanged?.();
     } finally {
       setTaskBusy(false);
     }

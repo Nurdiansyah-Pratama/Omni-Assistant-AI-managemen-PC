@@ -80,8 +80,16 @@ export interface SystemStatus {
   heavyAppCount: number;
   batteryFullCountdownMinutes: number | null;
   activeOverrides: {
-    fan: { mode: FanMode; remainingMinutes: number } | null;
-    battery: { mode: BatteryMode; remainingMinutes: number } | null;
+    fan: {
+      mode: FanMode;
+      remainingMinutes: number;
+      source: "chat" | "panel";
+    } | null;
+    battery: {
+      mode: BatteryMode;
+      remainingMinutes: number;
+      source: "chat" | "panel";
+    } | null;
   };
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
@@ -158,8 +166,10 @@ let lastAppliedFanMode: FanMode | null = null;
 let manualFullOverrideUntil = 0;
 let manualBatteryOverrideUntil = 0;
 let manualBatteryOverrideMode: BatteryMode | null = null;
+let manualBatteryOverrideSource: "chat" | "panel" = "panel";
 let manualFanOverrideUntil = 0;
 let manualFanOverrideMode: FanMode | null = null;
+let manualFanOverrideSource: "chat" | "panel" = "panel";
 let batteryFullReachedAt: number | null = null;
 let batteryFullNotified = false;
 let heavyLoadStreak = 0;
@@ -714,6 +724,7 @@ function getActiveOverridesSnapshot() {
             1,
             Math.ceil((manualFanOverrideUntil - now) / 60_000),
           ),
+          source: manualFanOverrideSource,
         }
       : null;
   const batteryActive =
@@ -724,6 +735,7 @@ function getActiveOverridesSnapshot() {
             1,
             Math.ceil((manualBatteryOverrideUntil - now) / 60_000),
           ),
+          source: manualBatteryOverrideSource,
         }
       : null;
   return { fan: fanActive, battery: batteryActive };
@@ -731,7 +743,11 @@ function getActiveOverridesSnapshot() {
 
 export async function setFanMode(
   mode: FanMode,
-  options?: { isManual?: boolean; durationMinutes?: number },
+  options?: {
+    isManual?: boolean;
+    durationMinutes?: number;
+    source?: "chat" | "panel";
+  },
 ) {
   const value = mode === "performance" ? 2 : 0;
   await setAsusDevice(ASUS_DEVICE.thermalPolicyVivo, value);
@@ -746,6 +762,7 @@ export async function setFanMode(
       ),
     );
     manualFanOverrideMode = mode;
+    manualFanOverrideSource = options.source ?? "panel";
     manualFanOverrideUntil = Date.now() + mins * 60_000;
     lastAction = `Fan diubah ke ${mode === "performance" ? "Performance" : "Standard"} sesuai permintaan Anda (${mins} mnt, lalu balik otomatis).`;
   } else {
@@ -761,6 +778,7 @@ export async function setBatteryMode(
   mode: BatteryMode,
   isManual = false,
   durationMinutes?: number,
+  source: "chat" | "panel" = "panel",
 ) {
   const value = mode === "lifespan" ? 60 : mode === "balanced" ? 80 : 100;
   await setAsusDevice(ASUS_DEVICE.batteryLimit, value);
@@ -774,6 +792,7 @@ export async function setBatteryMode(
       ),
     );
     manualBatteryOverrideMode = mode;
+    manualBatteryOverrideSource = source;
     manualBatteryOverrideUntil = Date.now() + mins * 60_000;
     if (mode === "full") {
       manualFullOverrideUntil = manualBatteryOverrideUntil;

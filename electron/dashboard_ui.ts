@@ -1,6 +1,7 @@
 import { getCurrentContext, type SystemContext } from "./context_monitor";
 import {
   evaluateProfile,
+  getManualProfile,
   getProfileLogs,
   getProfiles,
   setManualProfile,
@@ -34,6 +35,7 @@ import {
 export interface DashboardSnapshot {
   context: SystemContext | null;
   profile: ProfileEvaluation | null;
+  manualProfile: string | null;
   profiles: ReturnType<typeof getProfiles>;
   workflows: ReturnType<typeof getWorkflowRules>;
   workflowLogs: ReturnType<typeof getWorkflowLogs>;
@@ -169,6 +171,7 @@ export async function getDashboardSnapshot(): Promise<DashboardSnapshot> {
   return {
     context: latestContext,
     profile: latestProfile ?? fallbackEvaluation,
+    manualProfile: getManualProfile(),
     profiles,
     workflows: getWorkflowRules(),
     workflowLogs: getWorkflowLogs(),
@@ -193,6 +196,8 @@ export function updateDashboardSafety(input: Partial<SafetySettings>) {
 
 export function setDashboardManualProfile(profileName: string | null) {
   setManualProfile(profileName);
+  lastSampledAt = 0;
+  lastAppliedProfileName = null;
   return getDashboardSnapshot();
 }
 

@@ -32,8 +32,24 @@ export function App() {
 
   const { analyzeScreen, showNotification } = assistantTips;
   const { sendMessage, addAssistantMessage } = chat;
+  const { refresh: refreshSystemControl } = systemControl;
+  const { refresh: refreshDashboard } = dashboard;
   const sendMessageRef = useRef(sendMessage);
   sendMessageRef.current = sendMessage;
+  const wasReplyingRef = useRef(false);
+
+  const refreshSystemState = useCallback(() => {
+    void refreshSystemControl();
+    void refreshDashboard();
+  }, [refreshSystemControl, refreshDashboard]);
+
+  // Immediately refresh header system status badge whenever a chat command completes
+  useEffect(() => {
+    if (wasReplyingRef.current && !chat.isReplying) {
+      refreshSystemState();
+    }
+    wasReplyingRef.current = chat.isReplying;
+  }, [chat.isReplying, refreshSystemState]);
 
   const setChatOpen = useCallback((open: boolean) => {
     setIsChatOpen(open);
@@ -202,6 +218,7 @@ export function App() {
           onOpenMyAsus={systemControl.openMyAsus}
           onSetSamsungMode={systemControl.setSamsungMode}
           onOpenSamsungMagician={systemControl.openSamsungMagician}
+          onRefreshSystemState={refreshSystemState}
           dashboardSnapshot={dashboard.snapshot}
           dashboardError={dashboard.error}
           isDashboardBusy={dashboard.isBusy}

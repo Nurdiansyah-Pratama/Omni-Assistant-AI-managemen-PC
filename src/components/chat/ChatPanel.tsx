@@ -11,7 +11,7 @@ import type {
 } from "../../types/vision";
 import { ScreenAnalysisControls } from "../vision/ScreenAnalysisControls";
 import { ApprovalBanner } from "../system/ApprovalBanner";
-import { ChatHeader } from "./ChatHeader";
+import { ChatHeader, type SystemModeIndicator } from "./ChatHeader";
 import { ChatInput } from "./ChatInput";
 import { MessageList } from "./MessageList";
 
@@ -85,6 +85,7 @@ interface ChatPanelProps {
   onOpenMyAsus: () => void;
   onSetSamsungMode: (mode: SamsungMode) => void;
   onOpenSamsungMagician: () => void;
+  onRefreshSystemState: () => void;
   dashboardSnapshot: DashboardSnapshot | null;
   dashboardError: string;
   isDashboardBusy: boolean;
@@ -134,6 +135,7 @@ export function ChatPanel({
   onOpenMyAsus,
   onSetSamsungMode,
   onOpenSamsungMagician,
+  onRefreshSystemState,
   dashboardSnapshot,
   dashboardError,
   isDashboardBusy,
@@ -152,6 +154,7 @@ export function ChatPanel({
   const [showDashboard, setShowDashboard] = useState(false);
   const [chatMode, setChatMode] = useState<VisionMode>("general");
   const [analysisFocus, setAnalysisFocus] = useState("");
+  const systemMode = getSystemModeIndicator(systemStatus, dashboardSnapshot);
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white/95 shadow-panel">
@@ -190,6 +193,18 @@ export function ChatPanel({
         visionProvider={visionSettings.provider}
         isVisionConfigured={isVisionConfigured}
         visionStatusText={getVisionStatusText(visionSettings)}
+        systemMode={systemMode}
+        onClickSystemMode={() => {
+          if (systemMode.kind === "profile" || systemMode.kind === "paused") {
+            setShowDashboard(true);
+            setShowSystemControl(false);
+          } else {
+            setShowSystemControl(true);
+            setShowDashboard(false);
+          }
+          setShowCharacterPicker(false);
+          setShowVisionSettings(false);
+        }}
         autoSpeak={autoSpeak}
         onToggleAutoSpeak={onToggleAutoSpeak}
         onClearChat={onClearChat}
@@ -227,6 +242,7 @@ export function ChatPanel({
             onOpenMyAsus={onOpenMyAsus}
             onSetSamsungMode={onSetSamsungMode}
             onOpenSamsungMagician={onOpenSamsungMagician}
+            onSystemChanged={onRefreshSystemState}
             onClose={() => setShowSystemControl(false)}
           />
         )}
@@ -337,4 +353,68 @@ function formatProvider(provider: AiProvider) {
   if (provider === "anthropic") return "Claude";
   if (provider === "ollama") return "Ollama Lokal";
   return "HuggingFace";
+}
+
+function getSystemModeIndicator(
+  status: SystemStatus | null,
+  dashboard: DashboardSnapshot | null,
+): SystemModeIndicator {
+  const fanOverride = status?.activeOverrides?.fan ?? null;
+  const batOverride = status?.activeOverrides?.battery ?? null;
+
+  if (fanOverride || batOverride) {
+    const parts: string[] = [];
+    if (fanOverride) {
+      parts.push(
+        `Kipas ${fanOverride.mode === "performance" ? "Performance" : "Standard"} (~${fanOverride.remainingMinutes} mnt)`,
+      );
+    }
+    if (batOverride) {
+      const batLabel =
+        batOverride.mode === "full"
+          ? "Full 100%"
+          : batOverride.mode === "lifespan"
+            ? "Lifespan 60%"
+            : "Balanced 80%";
+      parts.push(`Baterai ${batLabel} (~${batOverride.remainingMinutes} mnt)`);
+    }
+    const isFromChat =
+      fanOverride?.source === "chat" || batOverride?.source === "chat";
+    return {
+      kind: "chat",
+      label: isFromChat ? "Sesuai Request Chat" : "Mode Manual",
+      tooltip: `${isFromChat ? "Berjalan sesuai request chat" : "Berjalan sesuai pengaturan manual"}: ${parts.join(" · ")}. Klik untuk lihat atau kembalikan otomatis.`,
+    };
+  }
+
+  const manualProfile =
+    dashboard?.manualProfile?.trim() ||
+    (dashboard?.safety?.manualOverride
+      ? dashboard?.profile?.activeProfile?.name?.trim()
+      : "") ||
+    "";
+  if (manualProfile) {
+    return {
+      kind: "profile",
+      label: `Profil: ${manualProfile}`,
+      tooltip: `Berjalan dalam manual profile "${manualProfile}". Klik untuk ubah atau kembali ke mode otomatis.`,
+    };
+  }
+
+  if (dashboard?.safety?.paused) {
+    return {
+      kind: "paused",
+      label: "Sistem: Pause",
+      tooltip: "Otomatisasi sedang di-pause di Dashboard. Klik untuk mengaktifkan kembali.",
+    };
+  }
+
+  const activeAutoProfile = dashboard?.profile?.activeProfile?.name;
+  return {
+    kind: "auto",
+    label: "Sistem: Otomatis",
+    tooltip: activeAutoProfile
+      ? `Berjalan otomatis menyesuaikan kondisi laptop (deteksi: ${activeAutoProfile}). Klik untuk buka panel PC.`
+      : "Berjalan otomatis menyesuaikan suhu, baterai & beban kerja laptop. Klik untuk buka panel PC.",
+  };
 }

@@ -66,6 +66,7 @@ const fallbackProfiles: ProfileRule[] = [
 ];
 
 let activeProfileName: string | null = null;
+let manualProfileName: string | null = null;
 let lastChangedAt = 0;
 let candidateProfileName: string | null = null;
 let candidateSince = 0;
@@ -251,6 +252,28 @@ export function getProfileLogs() {
 
 export function evaluateProfile(context: SystemContext): ProfileEvaluation {
   const profiles = getProfiles();
+  if (manualProfileName) {
+    const manual = profiles.find((p) => p.name === manualProfileName);
+    if (manual) {
+      activeProfileName = manual.name;
+      return {
+        activeProfile: manual,
+        candidateProfile: manual,
+        previousProfile: manual.name,
+        changed: false,
+        reason: `Berjalan dalam manual profile: ${manual.name}`,
+        reasonDetails: [`Manual profile aktif: ${manual.name}`],
+        activeProfileConfidence: 1,
+        candidateConfidence: 1,
+        candidateSince: null,
+        profileStabilityScore: 1,
+        profileLockedUntil: null,
+        logs: profileLogs,
+      };
+    }
+    manualProfileName = null;
+  }
+
   const analyzed = profiles
     .map((profile) => ({
       profile,
@@ -383,9 +406,15 @@ export function evaluateProfile(context: SystemContext): ProfileEvaluation {
   };
 }
 
+export function getManualProfile() {
+  return manualProfileName;
+}
+
 export function setManualProfile(profileName: string | null) {
   if (!profileName) {
+    manualProfileName = null;
     activeProfileName = null;
+    profileLockedUntil = 0;
     return;
   }
 
@@ -398,6 +427,7 @@ export function setManualProfile(profileName: string | null) {
     reason: "Manual profile override.",
     createdAt: new Date().toISOString(),
   };
+  manualProfileName = profile.name;
   activeProfileName = profile.name;
   lastChangedAt = Date.now();
   profileLockedUntil = lastChangedAt + (profile.profileLockSeconds ?? 300) * 1000;
