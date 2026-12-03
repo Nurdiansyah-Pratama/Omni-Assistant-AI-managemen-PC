@@ -143,6 +143,67 @@ public static class OmniWin32 {
   return pendingWindowsContextRead;
 }
 
+const SYSTEM_PROCESS_IGNORE = new Set([
+  "svchost",
+  "system",
+  "idle",
+  "memory compression",
+  "dwm",
+  "csrss",
+  "explorer",
+  "searchhost",
+  "startmenuexperiencehost",
+  "shellexperiencehost",
+  "runtimebroker",
+  "msmpeng",
+  "omni assistant",
+  "electron",
+]);
+
+const KNOWN_GAME_PROCESSES = [
+  "steam",
+  "epicgameslauncher",
+  "valorant",
+  "valorant-win64-shipping",
+  "genshinimpact",
+  "starrail",
+  "zenlesszonezero",
+  "robloxplayerbeta",
+  "javaw",
+  "minecraft.windows",
+  "gta5",
+  "cs2",
+  "dota2",
+  "league of legends",
+  "eldenring",
+  "cyberpunk2077",
+  "fc24",
+  "fc25",
+  "eafc",
+  "forzahorizon5",
+  "pubg",
+  "tslgame",
+  "overwatch",
+  "r5apex",
+  "fortniteclient-win64-shipping",
+  "wuthering waves",
+  "bluestacks",
+  "hd-player",
+  "ldplayer",
+];
+
+function countHeavyUserApps(processes: RunningProcessInfo[]) {
+  const uniqueHeavy = new Set<string>();
+  for (const proc of processes) {
+    const norm = normalizeProcessName(proc.name);
+    if (!norm || SYSTEM_PROCESS_IGNORE.has(norm)) continue;
+    if (proc.memoryMb >= 250) {
+      uniqueHeavy.add(norm);
+    }
+  }
+  return uniqueHeavy.size;
+}
+
 function detectActivity(context: Omit<SystemContext, "detectedActivity">) {
   const processNames = new Set(
     context.runningProcesses.map((process) =>
@@ -151,6 +212,36 @@ function detectActivity(context: Omit<SystemContext, "detectedActivity">) {
   );
   const active = normalizeProcessName(context.activeApp);
   const title = context.activeWindowTitle.toLowerCase();
+  const heavyAppCount = countHeavyUserApps(context.runningProcesses);
+  const hasKnownGame = KNOWN_GAME_PROCESSES.some(
+    (name) => processNames.has(name) || active.includes(name),
+  );
+
+  // Dynamic Gaming detection (works for ANY game, even unlisted or borderless windowed!)
+  if (
+    (context.gpuUsage ?? 0) >= 45 ||
+    (context.isFullscreen && ((context.gpuUsage ?? 0) >= 25 || hasKnownGame)) ||
+    (hasKnownGame && ((context.gpuUsage ?? 0) >= 20 || context.cpuUsage >= 35))
+  ) {
+    return "Gaming";
+  }
+
+  // Dynamic Heavy Multi-App Workload detection (works without pre-listing apps!)
+  if (
+    (context.cpuTemp ?? 0) >= 80 ||
+    context.cpuUsage >= 68 ||
+    context.ramUsage >= 82 ||
+    (heavyAppCount >= 4 && (context.ramUsage >= 70 || context.cpuUsage >= 40))
+  ) {
+    if (
+      ["winword", "excel", "powerpnt", "msproject", "outlook"].some((name) =>
+        processNames.has(name),
+      )
+    ) {
+      return "Heavy Office Workload";
+    }
+    return "Heavy Workload";
+  }
 
   if (context.batteryState === "discharging" && context.ramUsage < 70) {
     return "Battery Saver";
@@ -170,9 +261,6 @@ function detectActivity(context: Omit<SystemContext, "detectedActivity">) {
       active.includes(name),
     )
   ) {
-    if (context.ramUsage >= 85 || context.cpuUsage >= 80) {
-      return "Heavy Office Workload";
-    }
     return "Office Productivity";
   }
   if (
@@ -183,18 +271,6 @@ function detectActivity(context: Omit<SystemContext, "detectedActivity">) {
       processNames.has("php"))
   ) {
     return "Laravel Development";
-  }
-  if (
-    context.isFullscreen &&
-    ((context.gpuUsage ?? 0) >= 60 ||
-      ["steam", "epicgameslauncher", "valorant", "genshinimpact"].some(
-        (name) => processNames.has(name),
-      ))
-  ) {
-    return "Gaming";
-  }
-  if ((context.cpuTemp ?? 0) >= 85 || context.cpuUsage >= 85 || context.ramUsage >= 90) {
-    return "Heavy Workload";
   }
   if (processNames.has("code") || active === "code") return "Coding";
   if (

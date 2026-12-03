@@ -1,5 +1,6 @@
 import {
   freeUpMemory,
+  setBatteryMode,
   setFanMode,
   setSamsungMode,
   type FanMode,
@@ -9,6 +10,8 @@ import { showNotification } from "./notification_service";
 export type AutomationActionName =
   | "setFanPerformance"
   | "setFanStandard"
+  | "setBatteryBalanced"
+  | "setBatteryLifespan"
   | "setSSDPerformance"
   | "setSSDBalanced"
   | "setSSDPowerSaving"
@@ -27,6 +30,12 @@ export async function runAutomationAction(
     case "setFanStandard":
       await setFanMode("standard" as FanMode);
       return "Fan Standard diminta.";
+    case "setBatteryBalanced":
+      await setBatteryMode("balanced");
+      return "Battery Health Charging diubah ke Balanced (80%).";
+    case "setBatteryLifespan":
+      await setBatteryMode("lifespan");
+      return "Battery Health Charging diubah ke Lifespan (60%).";
     case "setSSDPerformance":
       return "SSD Performance membutuhkan konfirmasi manual; action dilewati.";
     case "setSSDBalanced":

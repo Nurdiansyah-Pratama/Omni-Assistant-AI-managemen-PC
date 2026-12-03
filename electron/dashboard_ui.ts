@@ -68,6 +68,12 @@ async function applyProfilePolicy(profile: ProfileRule) {
     actions.push({ name: "setFanStandard", risk: "low" });
   }
 
+  if (profile.batteryMode === "balanced") {
+    actions.push({ name: "setBatteryBalanced", risk: "low" });
+  } else if (profile.batteryMode === "lifespan") {
+    actions.push({ name: "setBatteryLifespan", risk: "low" });
+  }
+
   if (profile.ssdMode === "balanced" || profile.ssdMode === "standard") {
     actions.push({ name: "setSSDBalanced", risk: "low" });
   } else if (profile.ssdMode === "power-saving") {

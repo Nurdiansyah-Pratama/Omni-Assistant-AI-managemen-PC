@@ -14,6 +14,8 @@ import {
   type SamsungMode,
 } from "./samsungMagician";
 import { readWindowsHardware } from "./windowsHardware";
+import { showNotification } from "./notification_service";
+import { addDecision } from "./memory_manager";
 
 const execFileAsync = promisify(execFile);
 const POWERSHELL = path.join(
@@ -33,11 +35,17 @@ const ASUS_DEVICE = {
 
 export type FanMode = "standard" | "performance";
 export type BatteryMode = "full" | "balanced" | "lifespan";
+export type WorkloadState = "idle" | "normal" | "heavy" | "gaming";
 
 export interface AutomationSettings {
   enabled: boolean;
+  adaptiveFanByWorkload: boolean;
   hotTemperature: number;
   normalTemperature: number;
+  autoBatteryProtectionEnabled: boolean;
+  batteryFullHoldMinutes: number;
+  batteryBalancedOnHeavyLoad: boolean;
+  heavyLoadAppThreshold: number;
   memoryWarningPercent: number;
   memoryCleanupEnabled: boolean;
   checkIntervalSeconds: number;
@@ -66,6 +74,10 @@ export interface SystemStatus {
   batteryPercent: number | null;
   fanMode: FanMode;
   batteryMode: BatteryMode;
+  workloadState: WorkloadState;
+  workloadSummary: string;
+  heavyAppCount: number;
+  batteryFullCountdownMinutes: number | null;
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;
@@ -82,12 +94,17 @@ export interface MemoryCleanupResult {
 }
 
 const defaultSettings: AutomationSettings = {
-  enabled: false,
-  hotTemperature: 85,
-  normalTemperature: 72,
+  enabled: true,
+  adaptiveFanByWorkload: true,
+  hotTemperature: 82,
+  normalTemperature: 68,
+  autoBatteryProtectionEnabled: true,
+  batteryFullHoldMinutes: 0,
+  batteryBalancedOnHeavyLoad: true,
+  heavyLoadAppThreshold: 4,
   memoryWarningPercent: 90,
   memoryCleanupEnabled: true,
-  checkIntervalSeconds: 15,
+  checkIntervalSeconds: 20,
   samsungAutomationEnabled: false,
   samsungPerformanceNotificationsEnabled: true,
   samsungHighLoadPercent: 65,
@@ -95,16 +112,208 @@ const defaultSettings: AutomationSettings = {
   samsungMaxPerformanceTemperature: 65,
 };
 
+type SystemNoticeListener = (notice: {
+  id: string;
+  message: string;
+  createdAt: string;
+}) => void;
+
+const systemNoticeListeners = new Set<SystemNoticeListener>();
+
+export function onSystemNotice(listener: SystemNoticeListener) {
+  systemNoticeListeners.add(listener);
+  return () => {
+    systemNoticeListeners.delete(listener);
+  };
+}
+
+function emitSystemNotice(message: string) {
+  showNotification("Omni Assistant", message);
+  const notice = {
+    id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    message,
+    createdAt: new Date().toISOString(),
+  };
+  for (const listener of systemNoticeListeners) {
+    try {
+      listener(notice);
+    } catch {}
+  }
+}
+
 let automationSettings = defaultSettings;
 let automationTimer: NodeJS.Timeout | null = null;
-let lastAction = "Belum ada aksi otomatis.";
+let lastAction = "Proteksi baterai & kipas adaptif siap aktif.";
 let lastError = "";
 let lastFanChangeAt = 0;
+let lastBatteryAutoChangeAt = 0;
 let lastMemoryCleanupAt = 0;
 let lastAppliedBatteryMode: BatteryMode | null = null;
 let lastAppliedFanMode: FanMode | null = null;
+let manualFullOverrideUntil = 0;
+let batteryFullReachedAt: number | null = null;
+let batteryFullNotified = false;
+let heavyLoadStreak = 0;
+let calmLoadStreak = 0;
+let lastFullHardwareCycleAt = 0;
+let lastBatteryGuardPollAt = 0;
+let prevCpuTotals: { idle: number; total: number } | null = null;
 
 const MEMORY_CLEANUP_COOLDOWN_MS = 10 * 60 * 1000;
+const BATTERY_AUTO_COOLDOWN_MS = 10 * 60 * 1000;
+const MANUAL_FULL_GRACE_MS = 15 * 60 * 1000;
+const BATTERY_GUARD_POLL_MS = 45_000;
+const GPU_HEARTBEAT_MS = 60_000;
+
+const IGNORED_SYSTEM_PROCS = new Set([
+  "svchost",
+  "system",
+  "idle",
+  "memory compression",
+  "dwm",
+  "csrss",
+  "explorer",
+  "searchhost",
+  "startmenuexperiencehost",
+  "shellexperiencehost",
+  "runtimebroker",
+  "msmpeng",
+  "omni assistant",
+  "electron",
+]);
+
+const GAME_PROC_KEYWORDS = [
+  "steam",
+  "epicgameslauncher",
+  "valorant",
+  "genshinimpact",
+  "starrail",
+  "zenlesszonezero",
+  "roblox",
+  "minecraft",
+  "gta5",
+  "cs2",
+  "dota2",
+  "league of legends",
+  "eldenring",
+  "cyberpunk",
+  "forzahorizon",
+  "pubg",
+  "tslgame",
+  "overwatch",
+  "r5apex",
+  "fortnite",
+  "wuthering",
+  "eafc",
+  "fc24",
+  "fc25",
+  "bluestacks",
+  "hd-player",
+  "ldplayer",
+];
+
+function sampleNativeCpuLoadPercent(): number {
+  const cpus = os.cpus();
+  let idle = 0;
+  let total = 0;
+  for (const cpu of cpus) {
+    idle += cpu.times.idle;
+    total +=
+      cpu.times.user +
+      cpu.times.nice +
+      cpu.times.sys +
+      cpu.times.idle +
+      cpu.times.irq;
+  }
+  if (!prevCpuTotals) {
+    prevCpuTotals = { idle, total };
+    return 0;
+  }
+  const diffIdle = idle - prevCpuTotals.idle;
+  const diffTotal = total - prevCpuTotals.total;
+  prevCpuTotals = { idle, total };
+  if (diffTotal <= 0) return 0;
+  return Math.max(0, Math.min(100, Math.round((1 - diffIdle / diffTotal) * 100)));
+}
+
+export function classifyWorkload(input: {
+  cpuLoadPercent: number | null;
+  gpuLoadPercent: number | null;
+  memoryUsedPercent: number;
+  temperatureCelsius: number | null;
+  topMemoryProcesses: Array<{ name: string; memoryMb: number }>;
+  heavyLoadAppThreshold?: number;
+}): {
+  state: WorkloadState;
+  summary: string;
+  heavyAppCount: number;
+} {
+  const cpu = input.cpuLoadPercent ?? 0;
+  const gpu = input.gpuLoadPercent ?? 0;
+  const ram = input.memoryUsedPercent;
+  const temp = input.temperatureCelsius;
+  const threshold = Math.max(2, input.heavyLoadAppThreshold ?? 4);
+
+  const distinctHeavyApps = new Set<string>();
+  let detectedGameName: string | null = null;
+
+  for (const proc of input.topMemoryProcesses) {
+    const norm = proc.name.toLowerCase().replace(/\.exe$/i, "");
+    if (!norm || IGNORED_SYSTEM_PROCS.has(norm)) continue;
+    if (proc.memoryMb >= 250) {
+      distinctHeavyApps.add(norm);
+    }
+    if (
+      !detectedGameName &&
+      GAME_PROC_KEYWORDS.some((kw) => norm.includes(kw))
+    ) {
+      detectedGameName = proc.name;
+    }
+  }
+
+  const heavyAppCount = distinctHeavyApps.size;
+
+  if (gpu >= 45 || (detectedGameName && (gpu >= 20 || cpu >= 35))) {
+    const detail = detectedGameName
+      ? `${detectedGameName}${gpu >= 20 ? `, GPU ${Math.round(gpu)}%` : ""}`
+      : `GPU ${Math.round(gpu)}%`;
+    return {
+      state: "gaming",
+      summary: `Gaming terdeteksi (${detail})`,
+      heavyAppCount,
+    };
+  }
+
+  const reasons: string[] = [];
+  if (heavyAppCount >= threshold && (ram >= 68 || cpu >= 35)) {
+    reasons.push(`${heavyAppCount} app berat`);
+  }
+  if (cpu >= 65) reasons.push(`CPU ${Math.round(cpu)}%`);
+  if (ram >= 82) reasons.push(`RAM ${ram}%`);
+  if (temp !== null && temp >= 76) reasons.push(`Suhu ${temp.toFixed(0)}°C`);
+
+  if (reasons.length > 0) {
+    return {
+      state: "heavy",
+      summary: `Kerja berat (${reasons.join(", ")})`,
+      heavyAppCount,
+    };
+  }
+
+  if (cpu >= 20 || gpu >= 15 || heavyAppCount >= 2 || ram >= 60) {
+    return {
+      state: "normal",
+      summary: `Normal (${heavyAppCount} app aktif, RAM ${ram}%)`,
+      heavyAppCount,
+    };
+  }
+
+  return {
+    state: "idle",
+    summary: `Santai (RAM ${ram}%)`,
+    heavyAppCount,
+  };
+}
 
 function getSettingsFile() {
   return path.join(app.getPath("userData"), "system-automation.json");
@@ -137,21 +346,53 @@ function loadSettings() {
 }
 
 function sanitizeSettings(
-  input: AutomationSettings,
+  input: Partial<AutomationSettings>,
 ): AutomationSettings {
   const hotTemperature = Math.min(
     95,
-    Math.max(75, Number(input.hotTemperature) || 85),
+    Math.max(72, Number(input.hotTemperature) || defaultSettings.hotTemperature),
   );
   const normalTemperature = Math.min(
     hotTemperature - 5,
-    Math.max(55, Number(input.normalTemperature) || 72),
+    Math.max(52, Number(input.normalTemperature) || defaultSettings.normalTemperature),
   );
 
   return {
-    enabled: Boolean(input.enabled),
+    enabled:
+      typeof input.enabled === "boolean"
+        ? input.enabled
+        : defaultSettings.enabled,
+    adaptiveFanByWorkload:
+      typeof input.adaptiveFanByWorkload === "boolean"
+        ? input.adaptiveFanByWorkload
+        : defaultSettings.adaptiveFanByWorkload,
     hotTemperature,
     normalTemperature,
+    autoBatteryProtectionEnabled:
+      typeof input.autoBatteryProtectionEnabled === "boolean"
+        ? input.autoBatteryProtectionEnabled
+        : defaultSettings.autoBatteryProtectionEnabled,
+    batteryFullHoldMinutes: Math.min(
+      180,
+      Math.max(
+        0,
+        Number.isFinite(Number(input.batteryFullHoldMinutes))
+          ? Math.round(Number(input.batteryFullHoldMinutes))
+          : defaultSettings.batteryFullHoldMinutes,
+      ),
+    ),
+    batteryBalancedOnHeavyLoad:
+      typeof input.batteryBalancedOnHeavyLoad === "boolean"
+        ? input.batteryBalancedOnHeavyLoad
+        : defaultSettings.batteryBalancedOnHeavyLoad,
+    heavyLoadAppThreshold: Math.min(
+      10,
+      Math.max(
+        2,
+        Number(input.heavyLoadAppThreshold) ||
+          defaultSettings.heavyLoadAppThreshold,
+      ),
+    ),
     memoryWarningPercent: Math.min(
       98,
       Math.max(80, Number(input.memoryWarningPercent) || 90),
@@ -159,7 +400,7 @@ function sanitizeSettings(
     memoryCleanupEnabled: input.memoryCleanupEnabled !== false,
     checkIntervalSeconds: Math.min(
       60,
-      Math.max(10, Number(input.checkIntervalSeconds) || 15),
+      Math.max(10, Number(input.checkIntervalSeconds) || defaultSettings.checkIntervalSeconds),
     ),
     samsungAutomationEnabled: Boolean(
       input.samsungAutomationEnabled,
@@ -350,7 +591,7 @@ async function readTopMemoryProcesses() {
 
   try {
     const output = await runPowerShell(`
-      Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 @{n='name';e={$_.ProcessName}},@{n='memoryMb';e={[math]::Round($_.WorkingSet64 / 1MB)}} | ConvertTo-Json -Compress
+      Get-Process | Group-Object ProcessName | ForEach-Object { [pscustomobject]@{ name = $_.Name; memoryMb = [math]::Round((($_.Group | Measure-Object WorkingSet64 -Sum).Sum) / 1MB) } } | Sort-Object memoryMb -Descending | Select-Object -First 12 | ConvertTo-Json -Compress
     `);
     const parsed = JSON.parse(output) as
       | { name: string; memoryMb: number }
@@ -464,12 +705,33 @@ export async function setFanMode(mode: FanMode) {
   lastError = "";
 }
 
-export async function setBatteryMode(mode: BatteryMode) {
+export async function setBatteryMode(mode: BatteryMode, isManual = false) {
   const value = mode === "lifespan" ? 60 : mode === "balanced" ? 80 : 100;
   await setAsusDevice(ASUS_DEVICE.batteryLimit, value);
   lastAppliedBatteryMode = mode;
+  if (mode === "full" && isManual) {
+    manualFullOverrideUntil = Date.now() + MANUAL_FULL_GRACE_MS;
+    batteryFullReachedAt = null;
+    batteryFullNotified = false;
+  } else if (mode !== "full") {
+    batteryFullReachedAt = null;
+    batteryFullNotified = false;
+  }
   lastAction = `Battery Health Charging diubah ke ${value}%.`;
   lastError = "";
+}
+
+function getBatteryFullCountdownMinutes(): number | null {
+  if (
+    batteryFullReachedAt === null ||
+    automationSettings.batteryFullHoldMinutes <= 0
+  ) {
+    return null;
+  }
+  const target =
+    batteryFullReachedAt + automationSettings.batteryFullHoldMinutes * 60_000;
+  const remainingMs = target - Date.now();
+  return remainingMs <= 0 ? 0 : Math.ceil(remainingMs / 60_000);
 }
 
 let cachedSystemStatus: SystemStatus | null = null;
@@ -521,6 +783,17 @@ export async function getSystemStatus(
       const osMemoryUsedPercent = Math.round(
         ((totalMemory - freeMemory) / totalMemory) * 100,
       );
+      const nativeCpuLoad = sampleNativeCpuLoadPercent();
+      const effectiveCpuLoad =
+        libreHardware.cpuLoadPercent !== null
+          ? libreHardware.cpuLoadPercent
+          : nativeCpuLoad;
+      const effectiveGpuLoad =
+        windowsHardware.gpuLoadPercent ?? libreHardware.gpuLoadPercent;
+      const effectiveRamPercent =
+        libreHardware.memoryLoadPercent === null
+          ? osMemoryUsedPercent
+          : Math.round(libreHardware.memoryLoadPercent);
       const onBattery = powerMonitor.isOnBatteryPower();
       const samsungMagician = await getSamsungMagicianStatus(
         libreHardware,
@@ -529,15 +802,23 @@ export async function getSystemStatus(
         recordSamsungSample,
       );
 
+      const workload = classifyWorkload({
+        cpuLoadPercent: effectiveCpuLoad,
+        gpuLoadPercent: effectiveGpuLoad,
+        memoryUsedPercent: effectiveRamPercent,
+        temperatureCelsius: temperature.celsius,
+        topMemoryProcesses,
+        heavyLoadAppThreshold: automationSettings.heavyLoadAppThreshold,
+      });
+
       const status: SystemStatus = {
         temperatureCelsius: temperature.celsius,
         temperatureSource: temperature.source,
         hardwareMonitorConnected: libreHardware.connected,
-        cpuLoadPercent: libreHardware.cpuLoadPercent,
+        cpuLoadPercent: effectiveCpuLoad,
         gpuName: windowsHardware.gpuName,
         gpuTemperatureCelsius: libreHardware.gpuTemperatureCelsius,
-        gpuLoadPercent:
-          windowsHardware.gpuLoadPercent ?? libreHardware.gpuLoadPercent,
+        gpuLoadPercent: effectiveGpuLoad,
         gpuSharedMemoryUsedMb: windowsHardware.gpuSharedMemoryUsedMb,
         gpuSharedMemoryTotalMb: windowsHardware.gpuSharedMemoryTotalMb,
         fanRpm: windowsHardware.fanRpm ?? libreHardware.fanRpm,
@@ -547,20 +828,21 @@ export async function getSystemStatus(
             : libreHardware.fanRpm !== null
               ? libreHardware.source
               : windowsHardware.fanSource,
-        memoryUsedPercent:
-          libreHardware.memoryLoadPercent === null
-            ? osMemoryUsedPercent
-            : Math.round(libreHardware.memoryLoadPercent),
+        memoryUsedPercent: effectiveRamPercent,
         memoryAvailableMb: Math.round(freeMemory / 1024 / 1024),
         onBattery,
         batteryPercent,
         fanMode: getFanMode(),
         batteryMode: getBatteryMode(),
+        workloadState: workload.state,
+        workloadSummary: workload.summary,
+        heavyAppCount: workload.heavyAppCount,
+        batteryFullCountdownMinutes: getBatteryFullCountdownMinutes(),
         samsungMagician,
         automationEnabled: automationSettings.enabled,
         lastAction,
         lastError,
-        topMemoryProcesses,
+        topMemoryProcesses: topMemoryProcesses.slice(0, 6),
         updatedAt: new Date().toISOString(),
       };
 
@@ -576,9 +858,68 @@ export async function getSystemStatus(
   return task;
 }
 
+async function evaluateAutoBatteryOnFull(
+  batteryPercent: number | null,
+  onBattery: boolean,
+  currentMode: BatteryMode,
+) {
+  if (!automationSettings.autoBatteryProtectionEnabled) return;
+  if (onBattery || currentMode !== "full" || batteryPercent === null) {
+    if (batteryPercent !== null && batteryPercent < 98) {
+      batteryFullReachedAt = null;
+      batteryFullNotified = false;
+    }
+    return;
+  }
+
+  if (batteryPercent < 100) {
+    if (batteryPercent < 98) {
+      batteryFullReachedAt = null;
+      batteryFullNotified = false;
+    }
+    return;
+  }
+
+  // Battery reached 100% while in Full Capacity mode!
+  const holdMinutes = automationSettings.batteryFullHoldMinutes;
+  const now = Date.now();
+
+  if (holdMinutes <= 0) {
+    await setBatteryMode("balanced", false);
+    lastBatteryAutoChangeAt = now;
+    const msg =
+      "🔋 Baterai mencapai 100% — otomatis pindah ke Balanced Mode (80%) agar kesehatan baterai terjaga.";
+    lastAction = msg;
+    addDecision(msg);
+    emitSystemNotice(msg);
+    return;
+  }
+
+  if (batteryFullReachedAt === null) {
+    batteryFullReachedAt = now;
+    batteryFullNotified = false;
+  }
+
+  const elapsedMs = now - batteryFullReachedAt;
+  if (elapsedMs >= holdMinutes * 60_000) {
+    await setBatteryMode("balanced", false);
+    lastBatteryAutoChangeAt = now;
+    const msg = `🔋 Baterai sudah 100% selama ${holdMinutes} menit — otomatis pindah ke Balanced Mode (80%).`;
+    lastAction = msg;
+    addDecision(msg);
+    emitSystemNotice(msg);
+  } else if (!batteryFullNotified) {
+    batteryFullNotified = true;
+    const msg = `⏳ Baterai mencapai 100%. Akan otomatis pindah ke Balanced Mode (80%) dalam ${holdMinutes} menit.`;
+    lastAction = msg;
+    emitSystemNotice(msg);
+  }
+}
+
 async function runAutomationCycle() {
   if (
     !automationSettings.enabled &&
+    !automationSettings.autoBatteryProtectionEnabled &&
     !automationSettings.memoryCleanupEnabled &&
     !automationSettings.samsungAutomationEnabled &&
     !automationSettings.samsungPerformanceNotificationsEnabled
@@ -586,48 +927,159 @@ async function runAutomationCycle() {
     return;
   }
 
-  // Zero-cost OS memory check before spawning any PowerShell hardware telemetry
+  const now = Date.now();
+
+  // Tier 1: Zero-cost native OS checks (0 PowerShell spawns, 0ms overhead)
   const totalMemory = os.totalmem();
   const freeMemory = os.freemem();
   const quickMemPercent = Math.round(
     ((totalMemory - freeMemory) / totalMemory) * 100,
   );
-  const needsHeavyTelemetry =
-    automationSettings.enabled ||
-    automationSettings.samsungAutomationEnabled ||
-    (automationSettings.memoryCleanupEnabled &&
-      quickMemPercent >= automationSettings.memoryWarningPercent);
+  const quickCpuPercent = sampleNativeCpuLoadPercent();
+  const onBattery = powerMonitor.isOnBatteryPower();
+  const currentBatteryMode = getBatteryMode();
+  const currentFanMode = getFanMode();
 
-  if (!needsHeavyTelemetry) {
+  // Lightweight battery-full protection check (only polls battery % every 45s while AC + Full Capacity!)
+  if (
+    automationSettings.autoBatteryProtectionEnabled &&
+    !onBattery &&
+    currentBatteryMode === "full" &&
+    now - lastBatteryGuardPollAt >= BATTERY_GUARD_POLL_MS
+  ) {
+    lastBatteryGuardPollAt = now;
+    try {
+      const pct = await readBatteryPercent(true);
+      await evaluateAutoBatteryOnFull(pct, onBattery, currentBatteryMode);
+    } catch (error) {
+      lastError =
+        error instanceof Error
+          ? error.message
+          : "Proteksi baterai otomatis gagal.";
+    }
+  }
+
+  // Decide whether Tier 2 full hardware telemetry is needed right now
+  const highNativeLoad = quickCpuPercent >= 35 || quickMemPercent >= 72;
+  const fanNeedsCoolCheck =
+    automationSettings.enabled && currentFanMode === "performance";
+  const ramHitWarning =
+    automationSettings.memoryCleanupEnabled &&
+    quickMemPercent >= automationSettings.memoryWarningPercent;
+  const gpuHeartbeatDue =
+    !onBattery &&
+    (automationSettings.enabled ||
+      (automationSettings.autoBatteryProtectionEnabled &&
+        automationSettings.batteryBalancedOnHeavyLoad &&
+        getBatteryMode() === "full")) &&
+    now - lastFullHardwareCycleAt >= GPU_HEARTBEAT_MS;
+
+  const needsFullTelemetry =
+    highNativeLoad ||
+    fanNeedsCoolCheck ||
+    ramHitWarning ||
+    automationSettings.samsungAutomationEnabled ||
+    gpuHeartbeatDue;
+
+  if (!needsFullTelemetry) {
+    heavyLoadStreak = 0;
     return;
   }
 
+  lastFullHardwareCycleAt = now;
   const status = await getSystemStatus(true);
-  const cooldownElapsed = Date.now() - lastFanChangeAt > 120_000;
+  const fanCooldownElapsed = now - lastFanChangeAt > 120_000;
+  const batteryCooldownElapsed =
+    now - lastBatteryAutoChangeAt > BATTERY_AUTO_COOLDOWN_MS;
   const memoryCleanupCooldownElapsed =
-    Date.now() - lastMemoryCleanupAt > MEMORY_CLEANUP_COOLDOWN_MS;
+    now - lastMemoryCleanupAt > MEMORY_CLEANUP_COOLDOWN_MS;
+
+  const isHeavyOrGaming =
+    status.workloadState === "gaming" || status.workloadState === "heavy";
+  if (isHeavyOrGaming) {
+    heavyLoadStreak += 1;
+    calmLoadStreak = 0;
+  } else {
+    calmLoadStreak += 1;
+    heavyLoadStreak = 0;
+  }
 
   try {
+    // 1. Auto Battery Protection (Full Capacity -> Balanced on 100% OR Gaming / Heavy Multi-App Work!)
     if (
-      automationSettings.enabled &&
-      status.temperatureCelsius !== null &&
-      status.temperatureCelsius >= automationSettings.hotTemperature &&
-      status.fanMode !== "performance" &&
-      cooldownElapsed
+      automationSettings.autoBatteryProtectionEnabled &&
+      !status.onBattery &&
+      status.batteryMode === "full"
     ) {
-      await setFanMode("performance");
-    } else if (
-      automationSettings.enabled &&
-      status.temperatureCelsius !== null &&
-      status.temperatureCelsius <= automationSettings.normalTemperature &&
-      status.fanMode !== "standard" &&
-      cooldownElapsed
-    ) {
-      await setFanMode("standard");
+      await evaluateAutoBatteryOnFull(
+        status.batteryPercent,
+        status.onBattery,
+        status.batteryMode,
+      );
+
+      // Re-check mode in case battery-full check just switched it
+      if (
+        getBatteryMode() === "full" &&
+        automationSettings.batteryBalancedOnHeavyLoad &&
+        isHeavyOrGaming &&
+        heavyLoadStreak >= 2 &&
+        batteryCooldownElapsed &&
+        now >= manualFullOverrideUntil
+      ) {
+        await setBatteryMode("balanced", false);
+        lastBatteryAutoChangeAt = now;
+        const msg = `🔋 ${status.workloadSummary} — baterai otomatis dipindahkan dari Full Capacity ke Balanced Mode (80%) agar lebih dingin & awet.`;
+        lastAction = msg;
+        addDecision(msg);
+        emitSystemNotice(msg);
+      }
     }
 
+    // 2. Adaptive Fan Control (Temperature OR Gaming / Heavy Multi-App Work — NO app whitelist required!)
+    const tempHot =
+      status.temperatureCelsius !== null &&
+      status.temperatureCelsius >= automationSettings.hotTemperature;
+    const workloadNeedsPerfFan =
+      automationSettings.adaptiveFanByWorkload &&
+      isHeavyOrGaming &&
+      heavyLoadStreak >= 2;
+
+    if (
+      automationSettings.enabled &&
+      (tempHot || workloadNeedsPerfFan) &&
+      status.fanMode !== "performance" &&
+      fanCooldownElapsed
+    ) {
+      await setFanMode("performance");
+      const reason = tempHot
+        ? `Suhu CPU ${status.temperatureCelsius?.toFixed(0)}°C`
+        : status.workloadSummary;
+      const msg = `🌀 ${reason} — kipas otomatis ditingkatkan ke mode Performance.`;
+      lastAction = msg;
+      addDecision(msg);
+      emitSystemNotice(msg);
+    } else if (
+      automationSettings.enabled &&
+      status.fanMode !== "standard" &&
+      fanCooldownElapsed &&
+      !isHeavyOrGaming &&
+      calmLoadStreak >= 2 &&
+      (status.temperatureCelsius === null ||
+        status.temperatureCelsius <= automationSettings.normalTemperature) &&
+      (status.cpuLoadPercent === null || status.cpuLoadPercent <= 45) &&
+      (status.gpuLoadPercent === null || status.gpuLoadPercent <= 25)
+    ) {
+      await setFanMode("standard");
+      const msg = "🍃 Beban kerja & suhu kembali normal — kipas otomatis dikembalikan ke mode Standard.";
+      lastAction = msg;
+      addDecision(msg);
+      emitSystemNotice(msg);
+    }
+
+    // 3. Safe Memory Cleanup (paused during Gaming so games don't stutter!)
     if (
       automationSettings.memoryCleanupEnabled &&
+      status.workloadState !== "gaming" &&
       status.memoryUsedPercent >= automationSettings.memoryWarningPercent &&
       memoryCleanupCooldownElapsed
     ) {
@@ -641,6 +1093,7 @@ async function runAutomationCycle() {
         : "RAM tinggi. Periksa aplikasi yang tidak digunakan.";
     }
 
+    // 4. Samsung Magician SSD Automation
     const samsungAction = await runSamsungMagicianAutomation(
       status.samsungMagician,
     );
@@ -665,15 +1118,16 @@ function restartAutomationTimer() {
 
 export function initializeSystemControl() {
   loadSettings();
+  // Prime CPU baseline without spawning heavy PowerShell at boot!
+  sampleNativeCpuLoadPercent();
   restartAutomationTimer();
-  void runAutomationCycle();
 }
 
 export function getAutomationSettings() {
   return automationSettings;
 }
 
-export function saveAutomationSettings(input: AutomationSettings) {
+export function saveAutomationSettings(input: Partial<AutomationSettings>) {
   automationSettings = sanitizeSettings(input);
   fs.writeFileSync(
     getSettingsFile(),

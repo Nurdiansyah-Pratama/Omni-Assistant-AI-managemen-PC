@@ -1,6 +1,6 @@
 import { appendBounded, readBundledConfig } from "./config";
 import type { SystemContext } from "./context_monitor";
-import type { FanMode } from "./systemControl";
+import type { BatteryMode, FanMode } from "./systemControl";
 import type { SamsungMode } from "./samsungMagician";
 
 export interface ProfileRule {
@@ -20,6 +20,7 @@ export interface ProfileRule {
   };
   priority: number;
   fanMode: FanMode | "silent" | "unchanged";
+  batteryMode?: BatteryMode | "unchanged";
   memoryManagement: "monitor" | "safe-trim" | "pause-cleanup";
   ssdMode: SamsungMode | "standard" | "unchanged";
   relatedApps: string[];

@@ -206,6 +206,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
           `RAM: ${status.memoryUsedPercent}% terpakai (tersedia ${status.memoryAvailableMb} MB)`,
           `Fan: ${status.fanMode} (${status.fanRpm ? `${status.fanRpm} RPM` : status.fanSource})`,
           `Baterai: ${batText}`,
+          `Beban Sistem: ${status.workloadSummary}`,
           `SSD Samsung: ${status.samsungMagician.driveName ?? "tidak terdeteksi"}, mode ${status.samsungMagician.currentMode ?? "tidak diketahui"}`,
           `Top RAM: ${top || "tidak tersedia"}`,
         ].join("\n");

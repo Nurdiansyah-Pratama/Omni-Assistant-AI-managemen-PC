@@ -209,7 +209,21 @@ export function SystemControlPanel({
             status.batteryPercent <= 20 &&
             status.onBattery
           }
-          detail={`Mode cas: ${formatBatteryModeLabel(status?.batteryMode)}`}
+          detail={
+            status?.batteryFullCountdownMinutes !== null &&
+            status?.batteryFullCountdownMinutes !== undefined
+              ? `100% → Balanced dalam ${status.batteryFullCountdownMinutes} mnt`
+              : `Mode cas: ${formatBatteryModeLabel(status?.batteryMode)}`
+          }
+        />
+        <StatusCard
+          label="Beban Kerja"
+          value={formatWorkloadState(status?.workloadState)}
+          warning={
+            status?.workloadState === "gaming" ||
+            status?.workloadState === "heavy"
+          }
+          detail={status?.workloadSummary ?? "Mendeteksi otomatis..."}
         />
       </div>
 
@@ -491,27 +505,131 @@ export function SystemControlPanel({
         </button>
       </div>
 
-      <label className="mt-3 flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
-        <span>
-          <span className="block text-xs font-semibold text-slate-800">
-            Fan otomatis
+      {/* Auto Battery Health Protection (Full -> Balanced) */}
+      <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+        <label className="flex items-center justify-between gap-2">
+          <span>
+            <span className="block text-xs font-semibold text-slate-800">
+              Baterai otomatis (Full → Balanced)
+            </span>
+            <span className="block text-[10px] text-slate-500">
+              Otomatis pindah ke Balanced (80%) saat baterai 100%, main game, atau kerja beban berat.
+            </span>
           </span>
-          <span className="block text-[10px] text-slate-500">
-            Performance saat panas, Standard setelah normal.
+          <input
+            type="checkbox"
+            checked={draft.autoBatteryProtectionEnabled}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                autoBatteryProtectionEnabled: event.target.checked,
+              }))
+            }
+            className="h-4 w-4 shrink-0 accent-emerald-600"
+          />
+        </label>
+
+        {draft.autoBatteryProtectionEnabled && (
+          <div className="mt-2 space-y-2 border-t border-emerald-200/70 pt-2">
+            <div>
+              <p className="mb-1 text-[10px] font-semibold text-slate-700">
+                Jeda saat baterai penuh 100% sebelum ke Balanced:
+              </p>
+              <div className="grid grid-cols-4 gap-1">
+                {[
+                  { min: 0, label: "Langsung" },
+                  { min: 15, label: "15 mnt" },
+                  { min: 30, label: "30 mnt" },
+                  { min: 60, label: "1 jam" },
+                ].map((opt) => (
+                  <button
+                    key={opt.min}
+                    type="button"
+                    onClick={() =>
+                      setDraft((current) => ({
+                        ...current,
+                        batteryFullHoldMinutes: opt.min,
+                      }))
+                    }
+                    className={`rounded-lg border px-1.5 py-1 text-[10px] font-semibold transition ${
+                      draft.batteryFullHoldMinutes === opt.min
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : "border-emerald-200 bg-white text-slate-600 hover:bg-emerald-50"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="flex items-center justify-between rounded-lg bg-white p-2">
+              <span>
+                <span className="block text-[10px] font-semibold text-slate-700">
+                  Otomatis Balanced saat Game / Kerja Berat
+                </span>
+                <span className="block text-[9px] text-slate-500">
+                  Tanpa perlu daftar aplikasi manual di profil.
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={draft.batteryBalancedOnHeavyLoad}
+                onChange={(event) =>
+                  setDraft((current) => ({
+                    ...current,
+                    batteryBalancedOnHeavyLoad: event.target.checked,
+                  }))
+                }
+                className="h-4 w-4 accent-emerald-600"
+              />
+            </label>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+        <label className="flex items-center justify-between">
+          <span>
+            <span className="block text-xs font-semibold text-slate-800">
+              Fan adaptif otomatis
+            </span>
+            <span className="block text-[10px] text-slate-500">
+              Menyesuaikan Performance saat panas, main game, atau banyak app berat; kembali Standard saat normal.
+            </span>
           </span>
-        </span>
-        <input
-          type="checkbox"
-          checked={draft.enabled}
-          onChange={(event) =>
-            setDraft((current) => ({
-              ...current,
-              enabled: event.target.checked,
-            }))
-          }
-          className="h-4 w-4 accent-indigo-600"
-        />
-      </label>
+          <input
+            type="checkbox"
+            checked={draft.enabled}
+            onChange={(event) =>
+              setDraft((current) => ({
+                ...current,
+                enabled: event.target.checked,
+              }))
+            }
+            className="h-4 w-4 shrink-0 accent-indigo-600"
+          />
+        </label>
+
+        {draft.enabled && (
+          <label className="mt-2 flex items-center justify-between border-t border-slate-100 pt-2">
+            <span className="text-[10px] text-slate-600">
+              Naikkan kipas otomatis berdasarkan beban game &amp; multitasking (tanpa list profil)
+            </span>
+            <input
+              type="checkbox"
+              checked={draft.adaptiveFanByWorkload}
+              onChange={(event) =>
+                setDraft((current) => ({
+                  ...current,
+                  adaptiveFanByWorkload: event.target.checked,
+                }))
+              }
+              className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+            />
+          </label>
+        )}
+      </div>
 
       <label className="mt-2 flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
         <span>
@@ -825,6 +943,14 @@ function formatBatteryModeLabel(mode?: BatteryMode) {
   if (mode === "lifespan") return "Lifespan (60%)";
   if (mode === "full") return "Full Capacity (100%)";
   return "-";
+}
+
+function formatWorkloadState(state?: SystemStatus["workloadState"]) {
+  if (state === "gaming") return "Gaming";
+  if (state === "heavy") return "Kerja Berat";
+  if (state === "normal") return "Normal";
+  if (state === "idle") return "Santai";
+  return "Mendeteksi...";
 }
 
 function formatTaskStatus(task: ScheduledTask) {

@@ -8,12 +8,17 @@ import type {
 } from "../types/systemControl";
 
 const fallbackSettings: AutomationSettings = {
-  enabled: false,
-  hotTemperature: 85,
-  normalTemperature: 72,
+  enabled: true,
+  adaptiveFanByWorkload: true,
+  hotTemperature: 82,
+  normalTemperature: 68,
+  autoBatteryProtectionEnabled: true,
+  batteryFullHoldMinutes: 0,
+  batteryBalancedOnHeavyLoad: true,
+  heavyLoadAppThreshold: 4,
   memoryWarningPercent: 90,
   memoryCleanupEnabled: true,
-  checkIntervalSeconds: 15,
+  checkIntervalSeconds: 20,
   samsungAutomationEnabled: false,
   samsungPerformanceNotificationsEnabled: true,
   samsungHighLoadPercent: 65,

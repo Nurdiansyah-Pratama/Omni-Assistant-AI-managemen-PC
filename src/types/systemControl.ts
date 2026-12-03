@@ -1,5 +1,6 @@
 export type FanMode = "standard" | "performance";
 export type BatteryMode = "full" | "balanced" | "lifespan";
+export type WorkloadState = "idle" | "normal" | "heavy" | "gaming";
 export type SamsungMode =
   | "performance"
   | "balanced"
@@ -9,8 +10,13 @@ export type SamsungMode =
 
 export interface AutomationSettings {
   enabled: boolean;
+  adaptiveFanByWorkload: boolean;
   hotTemperature: number;
   normalTemperature: number;
+  autoBatteryProtectionEnabled: boolean;
+  batteryFullHoldMinutes: number;
+  batteryBalancedOnHeavyLoad: boolean;
+  heavyLoadAppThreshold: number;
   memoryWarningPercent: number;
   memoryCleanupEnabled: boolean;
   checkIntervalSeconds: number;
@@ -62,6 +68,10 @@ export interface SystemStatus {
   batteryPercent: number | null;
   fanMode: FanMode;
   batteryMode: BatteryMode;
+  workloadState: WorkloadState;
+  workloadSummary: string;
+  heavyAppCount: number;
+  batteryFullCountdownMinutes: number | null;
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;

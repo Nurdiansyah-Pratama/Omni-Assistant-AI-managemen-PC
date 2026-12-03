@@ -28,6 +28,7 @@ import {
   getSystemStatus,
   freeUpMemory,
   initializeSystemControl,
+  onSystemNotice,
   openMyAsus,
   openSamsungMagicianApp,
   saveAutomationSettings,
@@ -398,6 +399,15 @@ if (gotSingleInstanceLock) {
       }
     });
 
+    onSystemNotice((notice) => {
+      if (assistantWindow && !assistantWindow.isDestroyed()) {
+        assistantWindow.webContents.send("assistant:task-notice", {
+          ...notice,
+          taskId: "system-auto",
+        });
+      }
+    });
+
     ipcMain.on("assistant:set-expanded", (_event, expanded: boolean) => {
       resizeAssistantWindow(expanded);
     });
@@ -462,7 +472,7 @@ if (gotSingleInstanceLock) {
     );
     ipcMain.handle(
       "system:set-battery-mode",
-      (_event, mode: BatteryMode) => setBatteryMode(mode),
+      (_event, mode: BatteryMode) => setBatteryMode(mode, true),
     );
     ipcMain.handle("system:open-myasus", () => openMyAsus());
     ipcMain.handle("system:open-samsung-magician", () =>
