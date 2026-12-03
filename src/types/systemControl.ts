@@ -266,3 +266,12 @@ export interface LaptopHealthReport {
   }>;
   updatedAt: string;
 }
+
+export interface StartupAppStatus {
+  enabled: boolean;
+  disabledByWindowsTaskManager: boolean;
+  supported: boolean;
+  executablePath: string | null;
+  registeredCommand: string | null;
+  message: string;
+}

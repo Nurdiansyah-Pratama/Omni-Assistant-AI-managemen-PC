@@ -38,6 +38,10 @@ import {
   markMaintenanceDone,
   type MaintenanceItemId,
 } from "../laptop_care";
+import {
+  getStartupAppStatus,
+  setStartupAppEnabled,
+} from "../startup_manager";
 import { analyzeScreenshot, type VisionMode } from "../vision";
 import { getVisionSettings } from "../visionSettings";
 import { logAiEvent } from "./ai_logger";
@@ -489,6 +493,26 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
         };
       }
 
+      case "set_windows_startup": {
+        const enabled = Boolean(call.args.enabled);
+        const status = await setStartupAppEnabled(enabled);
+        addDecision(
+          enabled
+            ? "Omni didaftarkan ke Windows Startup Apps"
+            : "Omni dihapus dari Windows Startup Apps",
+        );
+        return {
+          action: {
+            tool,
+            summary: status.enabled
+              ? "Aktif di Windows Startup Apps"
+              : "Dinonaktifkan dari Windows Startup Apps",
+            ok: true,
+          },
+          outputForModel: `${status.message}${status.executablePath ? ` (${status.executablePath})` : ""}`,
+        };
+      }
+
       case "inspect_task_manager": {
         const snap = await getTaskManagerSnapshot(true);
         const topList = snap.topProcesses
@@ -861,6 +885,7 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
         "- `/rawat` — Laporan skor kesehatan mesin, baterai, SSD, tren suhu & jadwal perawatan",
         "- `/tips [kipas|paste|pad|baterai]` — Panduan bersihkan kipas & rekomendasi thermal paste/pad terbaik",
         "- `/done <kipas|paste|storage|update|baterai>` — Tandai perawatan selesai & reset jadwal",
+        "- `/startup [on|off]` — Cek atau aktifkan/matikan Omni di Windows Startup Apps",
         "- `/taskmgr` — Inspeksi Task Manager, Startup Apps, file temp & status Microsoft PC Manager",
         "- `/pcmanager` — Buka aplikasi Microsoft PC Manager",
         "- `/apps [nama]` — Cari aplikasi terpasang di Windows",
@@ -1082,6 +1107,43 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
           ok: res.removed > 0,
         },
       ],
+    };
+  }
+
+  if (cmd === "/startup") {
+    const q = arg.toLowerCase();
+    if (q === "on" || q === "aktif" || q === "enable") {
+      const status = await setStartupAppEnabled(true);
+      return {
+        handled: true,
+        message: `✅ **Windows Startup Apps Aktif**\n${status.message}\n- **Target:** \`${status.executablePath ?? "-"}\`\n- Sekarang **Omni Assistant** muncul di **Task Manager → Startup apps** dan **Settings → Apps → Startup**.`,
+        toolActions: [
+          {
+            tool: "set_windows_startup",
+            summary: "Aktif di Windows Startup Apps",
+            ok: true,
+          },
+        ],
+      };
+    }
+    if (q === "off" || q === "mati" || q === "disable") {
+      const status = await setStartupAppEnabled(false);
+      return {
+        handled: true,
+        message: `🛑 **Windows Startup Apps Dinonaktifkan**\n${status.message}`,
+        toolActions: [
+          {
+            tool: "set_windows_startup",
+            summary: "Dinonaktifkan dari Windows Startup Apps",
+            ok: true,
+          },
+        ],
+      };
+    }
+    const status = await getStartupAppStatus();
+    return {
+      handled: true,
+      message: `### Status Windows Startup Apps\n- **Status:** ${status.enabled ? "✅ Aktif" : "⚪ Nonaktif"}\n- **Keterangan:** ${status.message}\n- **Target:** \`${status.executablePath ?? "-"}\`\n\n_Ketik \`/startup on\` untuk memasukkan Omni ke Startup Apps, atau \`/startup off\` untuk menonaktifkan._`,
     };
   }
 

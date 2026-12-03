@@ -27,6 +27,7 @@ import type {
   PendingApproval,
   SamsungMode,
   ScheduledTask,
+  StartupAppStatus,
   SystemStatus,
   TaskManagerSnapshot,
 } from "./types/systemControl";
@@ -164,6 +165,9 @@ declare global {
       }) => Promise<LaptopHealthReport>;
       detectOllama: (baseUrl?: string) => Promise<OllamaLocalStatus>;
       startOllama: (baseUrl?: string) => Promise<OllamaLocalStatus>;
+      getStartupStatus: () => Promise<StartupAppStatus>;
+      setStartupEnabled: (enabled: boolean) => Promise<StartupAppStatus>;
+      openStartupSettings: () => Promise<void>;
     };
   }
 }

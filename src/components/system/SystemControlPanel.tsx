@@ -8,6 +8,7 @@ import type {
   MaintenanceItemId,
   SamsungMode,
   ScheduledTask,
+  StartupAppStatus,
   SystemStatus,
   TaskManagerSnapshot,
 } from "../../types/systemControl";
@@ -53,8 +54,33 @@ export function SystemControlPanel({
   const [careReport, setCareReport] = useState<LaptopHealthReport | null>(null);
   const [careLoading, setCareLoading] = useState(false);
   const [careTab, setCareTab] = useState<"tips" | "schedule" | "guides">("tips");
+  const [startupStatus, setStartupStatus] = useState<StartupAppStatus | null>(null);
+  const [startupBusy, setStartupBusy] = useState(false);
 
   useEffect(() => setDraft(settings), [settings]);
+
+  const loadStartupStatus = useCallback(async () => {
+    if (!window.assistant?.getStartupStatus) return;
+    try {
+      setStartupStatus(await window.assistant.getStartupStatus());
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    void loadStartupStatus();
+  }, [loadStartupStatus]);
+
+  const handleToggleStartup = async (enabled: boolean) => {
+    if (!window.assistant?.setStartupEnabled) return;
+    setStartupBusy(true);
+    try {
+      setStartupStatus(await window.assistant.setStartupEnabled(enabled));
+    } catch {
+      await loadStartupStatus();
+    } finally {
+      setStartupBusy(false);
+    }
+  };
 
   const loadCareReport = useCallback(async (force = false) => {
     if (!window.assistant?.getLaptopHealthReport) return;
@@ -465,6 +491,61 @@ export function SystemControlPanel({
             )}
           </>
         )}
+      </div>
+
+      {/* Windows Startup Apps Registration */}
+      <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Windows Startup Apps
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {startupStatus?.message ?? "Memeriksa status Startup Apps Windows..."}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-semibold ${
+              startupStatus?.enabled
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-slate-100 text-slate-500"
+            }`}
+          >
+            {startupStatus?.enabled ? "Aktif" : "Nonaktif"}
+          </span>
+        </div>
+
+        <label className="mt-2 flex cursor-pointer items-center justify-between rounded-lg bg-slate-50 p-2">
+          <span>
+            <span className="block text-[10px] font-semibold text-slate-700">
+              Jalankan Omni otomatis saat Windows menyala
+            </span>
+            <span className="block text-[9px] text-slate-400">
+              Masuk ke Task Manager → Startup apps &amp; Settings → Apps → Startup.
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            disabled={startupBusy || !startupStatus?.supported}
+            checked={Boolean(startupStatus?.enabled)}
+            onChange={(e) => void handleToggleStartup(e.target.checked)}
+            className="h-4 w-4 accent-emerald-600 disabled:opacity-50"
+          />
+        </label>
+
+        {startupStatus?.executablePath && (
+          <p className="mt-1.5 truncate text-[9px] text-slate-400" title={startupStatus.executablePath}>
+            Target: {startupStatus.executablePath}
+          </p>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void window.assistant?.openStartupSettings()}
+          className="mt-2 w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+        >
+          Buka Windows Startup Apps Settings
+        </button>
       </div>
 
       {/* Smart Conditional & Delayed Tasks ("Bisa Disuruh") */}

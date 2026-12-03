@@ -1,6 +1,6 @@
 {
   "name": "omni-assistant",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "private": true,
   "description": "AI Desktop Virtual Assistant dengan Electron, React, Tailwind CSS, Multi-Provider AI, Agentic Tools, Voice, dan System Control.",
   "author": "Omni Assistant",

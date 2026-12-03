@@ -92,6 +92,11 @@ import {
   type MaintenanceItemId,
 } from "./laptop_care";
 import { detectOllamaStatus, startOllamaService } from "./ai/ollama_provider";
+import {
+  getStartupAppStatus,
+  openWindowsStartupSettings,
+  setStartupAppEnabled,
+} from "./startup_manager";
 
 const COMPACT_SIZE = { width: 280, height: 220 };
 const EXPANDED_SIZE = { width: 430, height: 640 };
@@ -125,6 +130,7 @@ let tray: Tray | null = null;
 let compactPosition: { x: number; y: number } | null = null;
 let isExpanded = false;
 let isAlwaysOnTop = true;
+let isStartupEnabled = false;
 let activeStreamAbort: AbortController | null = null;
 
 function getDefaultWindowPosition(width: number, height: number) {
@@ -249,10 +255,6 @@ function resolveTrayIcon() {
 }
 
 function buildTrayMenu() {
-  const loginSettings = app.isPackaged
-    ? app.getLoginItemSettings()
-    : { openAtLogin: false };
-
   return Menu.buildFromTemplate([
     {
       label: "Buka / Tutup Chat (Ctrl+Shift+Space)",
@@ -301,24 +303,42 @@ function buildTrayMenu() {
         assistantWindow?.setAlwaysOnTop(isAlwaysOnTop, "floating");
       },
     },
-    ...(app.isPackaged
-      ? [
-          {
-            label: "Jalankan saat Windows Startup",
-            type: "checkbox" as const,
-            checked: loginSettings.openAtLogin,
-            click: (item: Electron.MenuItem) => {
-              app.setLoginItemSettings({ openAtLogin: item.checked });
-            },
-          },
-        ]
-      : []),
+    {
+      label: "Jalankan saat Windows Startup (Startup Apps)",
+      type: "checkbox",
+      checked: isStartupEnabled,
+      click: (item) => {
+        void setStartupAppEnabled(item.checked)
+          .then((status) => {
+            isStartupEnabled = status.enabled;
+            tray?.setContextMenu(buildTrayMenu());
+            showNotification("Omni Assistant", status.message);
+          })
+          .catch((error) => {
+            showNotification(
+              "Omni Assistant",
+              error instanceof Error
+                ? error.message
+                : "Gagal mengubah pengaturan Startup Windows.",
+            );
+          });
+      },
+    },
     { type: "separator" },
     {
       label: "Keluar Omni Assistant",
       click: () => app.quit(),
     },
   ]);
+}
+
+function syncTrayStartupState() {
+  void getStartupAppStatus()
+    .then((status) => {
+      isStartupEnabled = status.enabled;
+      tray?.setContextMenu(buildTrayMenu());
+    })
+    .catch(() => {});
 }
 
 function createSystemTray() {
@@ -696,8 +716,23 @@ if (gotSingleInstanceLock) {
       startOllamaService(baseUrl),
     );
 
+    ipcMain.handle("system:get-startup-status", () => getStartupAppStatus());
+    ipcMain.handle(
+      "system:set-startup-enabled",
+      async (_event, enabled: boolean) => {
+        const status = await setStartupAppEnabled(Boolean(enabled));
+        isStartupEnabled = status.enabled;
+        tray?.setContextMenu(buildTrayMenu());
+        return status;
+      },
+    );
+    ipcMain.handle("system:open-startup-settings", () =>
+      openWindowsStartupSettings(),
+    );
+
     createAssistantWindow();
     createSystemTray();
+    syncTrayStartupState();
     registerGlobalShortcuts();
 
     app.on("activate", () => {

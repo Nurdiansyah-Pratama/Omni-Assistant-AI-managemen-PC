@@ -158,4 +158,9 @@ contextBridge.exposeInMainWorld("assistant", {
     ipcRenderer.invoke("ollama:detect", baseUrl),
   startOllama: (baseUrl?: string) =>
     ipcRenderer.invoke("ollama:start", baseUrl),
+  getStartupStatus: () => ipcRenderer.invoke("system:get-startup-status"),
+  setStartupEnabled: (enabled: boolean) =>
+    ipcRenderer.invoke("system:set-startup-enabled", enabled),
+  openStartupSettings: () =>
+    ipcRenderer.invoke("system:open-startup-settings"),
 });
