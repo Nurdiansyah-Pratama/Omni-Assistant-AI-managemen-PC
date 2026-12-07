@@ -63,7 +63,7 @@ import {
   stopLocalApiServer,
 } from "./local_api_server";
 import {
-  createScheduledTask,
+  createAndPrepareScheduledTask,
   deleteScheduledTask,
   initializeTaskScheduler,
   listScheduledTasks,
@@ -666,7 +666,8 @@ if (gotSingleInstanceLock) {
     ipcMain.handle("tasks:list", () => listScheduledTasks());
     ipcMain.handle(
       "tasks:create",
-      (_event, input: CreateScheduledTaskInput) => createScheduledTask(input),
+      async (_event, input: CreateScheduledTaskInput) =>
+        (await createAndPrepareScheduledTask(input)).task,
     );
     ipcMain.handle(
       "tasks:toggle",

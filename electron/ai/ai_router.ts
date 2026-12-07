@@ -50,7 +50,7 @@ import {
   type ExecutedToolAction,
 } from "./agent_tools";
 import {
-  createScheduledTask,
+  createAndPrepareScheduledTask,
   formatRemainingTime,
   isDirectNaturalTaskCommand,
   parseNaturalTaskInstruction,
@@ -405,24 +405,63 @@ export async function requestAiChat(
   if (isDirectNaturalTaskCommand(latestUserText)) {
     const parsedDirectTask = parseNaturalTaskInstruction(latestUserText);
     if (parsedDirectTask) {
-      const created = createScheduledTask(parsedDirectTask);
+      const prepared = await createAndPrepareScheduledTask(parsedDirectTask);
+      const created = prepared.task;
       const rem =
         created.status === "waiting_delay"
           ? ` (${formatRemainingTime(created.executeAt)})`
           : "";
       const action: ExecutedToolAction = {
         tool: "create_scheduled_task",
-        summary: `Jadwal aktif: ${created.title}`,
-        ok: true,
+        summary:
+          created.status === "completed"
+            ? `Langsung dieksekusi: ${created.lastResult ?? created.title}`
+            : created.status === "failed"
+              ? `Gagal eksekusi: ${created.lastResult ?? created.title}`
+              : `Jadwal aktif: ${created.title}`,
+        ok: created.status !== "failed",
       };
+      const statusText =
+        created.status === "completed"
+          ? `✅ Langsung dijalankan (${created.lastResult ?? "Selesai"})`
+          : created.status === "failed"
+            ? `⚠️ ${created.lastResult ?? "Eksekusi gagal — pastikan Omni berjalan sebagai Administrator"}`
+            : created.status === "waiting_delay"
+              ? `⏳ Menunggu countdown${rem}`
+              : "👀 Memantau kondisi secara real-time";
+      const extraLines: string[] = [];
+      if (prepared.currentBatteryPercent !== null) {
+        extraLines.push(`- **Baterai saat ini:** ${prepared.currentBatteryPercent}%`);
+      }
+      if (prepared.switchedToFullForCharging) {
+        extraLines.push(
+          `- **Persiapan pengisian:** Mode cas dinaikkan sementara ke **Full Capacity (100%)** dan proteksi beban berat ditahan dulu sampai mencapai **${created.threshold ?? 100}%**.`,
+        );
+      } else if (
+        created.triggerType === "battery_gte" &&
+        (created.threshold ?? 100) > 80 &&
+        created.status === "watching"
+      ) {
+        extraLines.push(
+          `- **Proteksi jadwal:** Otomatisasi beban berat/profil ditahan dulu agar tidak memotong baterai ke 80% sebelum mencapai **${created.threshold ?? 100}%**.`,
+        );
+      }
+      if (prepared.fullSwitchWarning) {
+        extraLines.push(`- **Catatan:** ${prepared.fullSwitchWarning}`);
+      }
       const reply = [
-        `Siap! Perintah otomatis sudah saya aktifkan:`,
+        created.status === "completed"
+          ? `Siap! Kondisi sudah terpenuhi dan langsung saya jalankan:`
+          : created.status === "failed"
+            ? `Aturan dibuat, tetapi eksekusi langsung gagal:`
+            : `Siap! Perintah otomatis sudah saya aktifkan:`,
         `- **Aturan:** ${created.title}`,
-        `- **Status:** ${created.status === "waiting_delay" ? `Menunggu countdown${rem}` : "Memantau kondisi secara real-time"}`,
+        `- **Status:** ${statusText}`,
+        ...extraLines,
         `- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}`,
         `- **ID:** \`${created.id}\``,
         "",
-        `_Ketik \`/tasks\` untuk melihat sisa waktu, atau \`/cancel ${created.id}\` untuk membatalkan. Untuk perubahan mode baterai/kipas ASUS otomatis, pastikan Omni berjalan sebagai Administrator._`,
+        `_Ketik \`/tasks\` untuk melihat status/sisa waktu, atau \`/cancel ${created.id}\` untuk membatalkan._`,
       ].join("\n");
       options?.onEvent?.({ type: "tool", action });
       options?.onEvent?.({ type: "delta", delta: reply });
@@ -533,17 +572,21 @@ export async function requestAiChat(
     // Even without an AI API key, understand natural Indonesian task scheduling commands!
     const parsedOfflineTask = parseNaturalTaskInstruction(latestUserText);
     if (parsedOfflineTask) {
-      const created = createScheduledTask(parsedOfflineTask);
+      const prepared = await createAndPrepareScheduledTask(parsedOfflineTask);
+      const created = prepared.task;
       const rem =
         created.status === "waiting_delay"
           ? ` (${formatRemainingTime(created.executeAt)})`
           : "";
       const action: ExecutedToolAction = {
         tool: "create_scheduled_task",
-        summary: `Jadwal aktif: ${created.title}`,
-        ok: true,
+        summary:
+          created.status === "completed"
+            ? `Langsung dieksekusi: ${created.lastResult ?? created.title}`
+            : `Jadwal aktif: ${created.title}`,
+        ok: created.status !== "failed",
       };
-      const reply = `Siap! Perintah otomatis sudah saya aktifkan secara lokal (tanpa perlu API key):\n- **Aturan:** ${created.title}\n- **Status:** ${created.status === "waiting_delay" ? `Menunggu countdown${rem}` : "Memantau kondisi"}\n- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}\n- **ID:** \`${created.id}\`\n\n_Tips: Ketik \`/tasks\` untuk cek sisa waktu atau \`/cancel ${created.id}\` untuk membatalkan. Pastikan Omni dijalankan sebagai Administrator bila mengubah mode baterai/kipas ASUS._`;
+      const reply = `Siap! Perintah otomatis sudah saya aktifkan secara lokal:\n- **Aturan:** ${created.title}\n- **Status:** ${created.status === "completed" ? `✅ ${created.lastResult ?? "Selesai"}` : created.status === "failed" ? `⚠️ ${created.lastResult ?? "Gagal"}` : created.status === "waiting_delay" ? `⏳ Menunggu countdown${rem}` : "👀 Memantau kondisi"}${prepared.currentBatteryPercent !== null ? `\n- **Baterai saat ini:** ${prepared.currentBatteryPercent}%` : ""}\n- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}\n- **ID:** \`${created.id}\`\n\n_Tips: Ketik \`/tasks\` untuk cek status atau \`/cancel ${created.id}\` untuk membatalkan._`;
       options?.onEvent?.({ type: "tool", action });
       options?.onEvent?.({ type: "delta", delta: reply });
       return {

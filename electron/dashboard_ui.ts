@@ -31,6 +31,10 @@ import {
   evaluateDecisions,
   type DecisionSummary,
 } from "./decision_engine";
+import {
+  hasActiveBatteryOverride,
+  hasActiveFanOverride,
+} from "./systemControl";
 
 export interface DashboardSnapshot {
   context: SystemContext | null;
@@ -64,16 +68,21 @@ async function applyProfilePolicy(profile: ProfileRule) {
     risk: "low" | "medium";
   }> = [];
 
-  if (profile.fanMode === "performance") {
-    actions.push({ name: "setFanPerformance", risk: "low" });
-  } else if (profile.fanMode === "standard") {
-    actions.push({ name: "setFanStandard", risk: "low" });
+  // Respect temporary user overrides & pending chat battery rules (e.g. wait for 98%/100% before Balanced)
+  if (!hasActiveFanOverride()) {
+    if (profile.fanMode === "performance") {
+      actions.push({ name: "setFanPerformance", risk: "low" });
+    } else if (profile.fanMode === "standard") {
+      actions.push({ name: "setFanStandard", risk: "low" });
+    }
   }
 
-  if (profile.batteryMode === "balanced") {
-    actions.push({ name: "setBatteryBalanced", risk: "low" });
-  } else if (profile.batteryMode === "lifespan") {
-    actions.push({ name: "setBatteryLifespan", risk: "low" });
+  if (!hasActiveBatteryOverride()) {
+    if (profile.batteryMode === "balanced") {
+      actions.push({ name: "setBatteryBalanced", risk: "low" });
+    } else if (profile.batteryMode === "lifespan") {
+      actions.push({ name: "setBatteryLifespan", risk: "low" });
+    }
   }
 
   if (profile.ssdMode === "balanced" || profile.ssdMode === "standard") {

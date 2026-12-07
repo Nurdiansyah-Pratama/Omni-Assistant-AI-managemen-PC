@@ -17,7 +17,7 @@ import {
   type FanMode,
 } from "../systemControl";
 import {
-  createScheduledTask,
+  createAndPrepareScheduledTask,
   deleteScheduledTask,
   formatRemainingTime,
   listScheduledTasks,
@@ -435,7 +435,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
           ? (call.args.actionType as TaskActionType)
           : "notify";
 
-        const created = createScheduledTask({
+        const prepared = await createAndPrepareScheduledTask({
           title: typeof call.args.title === "string" ? call.args.title : undefined,
           triggerType,
           threshold:
@@ -459,6 +459,7 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
               : {},
           repeat: Boolean(call.args.repeat),
         });
+        const created = prepared.task;
 
         const rem =
           created.status === "waiting_delay"
@@ -468,10 +469,15 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
         return {
           action: {
             tool,
-            summary: `Jadwal aktif: ${created.title}`,
-            ok: true,
+            summary:
+              created.status === "completed"
+                ? `Langsung selesai: ${created.lastResult ?? created.title}`
+                : created.status === "failed"
+                  ? `Gagal: ${created.lastResult ?? created.title}`
+                  : `Jadwal aktif: ${created.title}`,
+            ok: created.status !== "failed",
           },
-          outputForModel: `Perintah otomatis berhasil dibuat dan aktif!\nID: ${created.id}\nAturan: ${created.title}\nStatus: ${created.status}${rem}\nBerulang: ${created.repeat ? "Ya" : "Sekali jalan"}.\nCatatan penting: jika aksi mengubah mode baterai/kipas ASUS, pastikan Omni berjalan sebagai Administrator agar ASUS WMI tidak menolak perubahan.`,
+          outputForModel: `Perintah otomatis diproses!\nID: ${created.id}\nAturan: ${created.title}\nStatus: ${created.status}${rem}${created.lastResult ? `\nHasil: ${created.lastResult}` : ""}${prepared.currentBatteryPercent !== null ? `\nBaterai saat ini: ${prepared.currentBatteryPercent}%` : ""}${prepared.switchedToFullForCharging ? "\nMode cas dinaikkan sementara ke Full Capacity (100%) dan otomatisasi beban berat ditahan dulu hingga target tercapai." : ""}${prepared.fullSwitchWarning ? `\nPeringatan: ${prepared.fullSwitchWarning}` : ""}\nBerulang: ${created.repeat ? "Ya" : "Sekali jalan"}.`,
         };
       }
 
@@ -1105,19 +1111,20 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
           "Saya belum menangkap kondisi/aksinya. Coba contoh seperti:\n- `/auto kalau baterai 100% langsung pindah ke balanced`\n- `/auto kalau baterai 100% tunggu 1 jam lalu pindah ke balanced`\n- `/auto 30 menit lagi ingatkan saya istirahat`",
       };
     }
-    const created = createScheduledTask(parsed);
+    const prepared = await createAndPrepareScheduledTask(parsed);
+    const created = prepared.task;
     const rem =
       created.status === "waiting_delay"
         ? ` (${formatRemainingTime(created.executeAt)})`
         : "";
     return {
       handled: true,
-      message: `### Perintah Otomatis Aktif\n- **Aturan:** ${created.title}\n- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}\n- **Status:** ${created.status === "waiting_delay" ? `Menunggu countdown${rem}` : "Memantau kondisi"}\n- **ID:** \`${created.id}\`\n\n_Catatan: Untuk perubahan mode baterai/kipas ASUS otomatis, pastikan Omni berjalan sebagai Administrator. Cek status kapan saja dengan \`/tasks\`._`,
+      message: `### Perintah Otomatis Aktif\n- **Aturan:** ${created.title}\n- **Mode:** ${created.repeat ? "Berulang" : "Sekali jalan"}\n- **Status:** ${created.status === "completed" ? `✅ ${created.lastResult ?? "Selesai"}` : created.status === "failed" ? `⚠️ ${created.lastResult ?? "Gagal"}` : created.status === "waiting_delay" ? `⏳ Menunggu countdown${rem}` : "👀 Memantau kondisi"}${prepared.currentBatteryPercent !== null ? `\n- **Baterai saat ini:** ${prepared.currentBatteryPercent}%` : ""}\n- **ID:** \`${created.id}\`\n\n_Cek status kapan saja dengan \`/tasks\`._`,
       toolActions: [
         {
           tool: "create_scheduled_task",
           summary: `Jadwal aktif: ${created.title}`,
-          ok: true,
+          ok: created.status !== "failed",
         },
       ],
     };

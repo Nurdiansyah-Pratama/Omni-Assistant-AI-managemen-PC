@@ -10,9 +10,10 @@ import {
   freeUpMemory,
   getBatteryMode,
   getSystemStatus,
-  readBatteryPercent,
+  readBatteryState,
   setBatteryMode,
   setFanMode,
+  setPendingBatteryTargetChecker,
   setSamsungMode,
   type BatteryMode,
   type FanMode,
@@ -79,8 +80,8 @@ type SchedulerNoticeListener = (notice: {
 }) => void;
 
 const TASKS_FILE_NAME = "scheduled-tasks.json";
-const TICK_INTERVAL_MS = 15_000;
-const BATTERY_POLL_INTERVAL_MS = 30_000;
+const TICK_INTERVAL_MS = 10_000;
+const BATTERY_POLL_INTERVAL_MS = 10_000;
 const TEMP_POLL_INTERVAL_MS = 30_000;
 
 let tasks: ScheduledTask[] = [];
@@ -89,7 +90,35 @@ let tickTimer: NodeJS.Timeout | null = null;
 let lastBatteryCheckAt = 0;
 let lastTempCheckAt = 0;
 let isTickRunning = false;
+let rerunEvaluateRequested = false;
+let activeTickPromise: Promise<void> | null = null;
 const noticeListeners = new Set<SchedulerNoticeListener>();
+
+/**
+ * Returns active battery_gte rule waiting for a target above 80% (e.g. 98% or 100%)
+ * so background heavy-load / profile battery protection does NOT cut charging to
+ * Balanced (80%) prematurely before the user's requested target is reached.
+ */
+export function getPendingHighBatteryTargetRule(): {
+  id: string;
+  threshold: number;
+  title: string;
+} | null {
+  if (!initialized) loadTasks();
+  const active = tasks.find(
+    (t) =>
+      t.enabled &&
+      (t.status === "watching" || t.status === "waiting_delay") &&
+      t.triggerType === "battery_gte" &&
+      (t.threshold ?? 100) > 80,
+  );
+  if (!active) return null;
+  return {
+    id: active.id,
+    threshold: active.threshold ?? 100,
+    title: active.title,
+  };
+}
 
 function getTasksFile() {
   return getUserDataPath(TASKS_FILE_NAME);
@@ -182,6 +211,7 @@ export function listScheduledTasks(): ScheduledTask[] {
 
 export function createScheduledTask(
   input: CreateScheduledTaskInput,
+  options?: { skipImmediateEvaluate?: boolean },
 ): ScheduledTask {
   if (!initialized) loadTasks();
 
@@ -222,18 +252,99 @@ export function createScheduledTask(
     createdAt: now.toISOString(),
   };
 
+  // Deduplicate conflicting active battery_gte/battery_lte rules targeting battery mode
+  // so old rules (e.g. an earlier 98% or duplicate 100% rule) never collide with the new request!
+  if (
+    (task.triggerType === "battery_gte" || task.triggerType === "battery_lte") &&
+    task.actionType === "set_battery_mode"
+  ) {
+    tasks = tasks.filter(
+      (existing) =>
+        !(
+          existing.enabled &&
+          (existing.status === "watching" || existing.status === "waiting_delay") &&
+          existing.triggerType === task.triggerType &&
+          existing.actionType === "set_battery_mode"
+        ),
+    );
+  }
+
   tasks = [task, ...tasks].slice(0, 40);
   saveTasks();
   addDecision(`Tugas otomatis dibuat: ${task.title}`);
 
-  // Immediately evaluate non-timer condition once so if battery is ALREADY 100%, it starts right away!
-  if (!isPureTimer) {
+  // Immediately evaluate non-timer condition once so if battery is ALREADY at target, it triggers right away!
+  if (!isPureTimer && !options?.skipImmediateEvaluate) {
     lastBatteryCheckAt = 0;
     lastTempCheckAt = 0;
     void evaluateTasks();
   }
 
   return { ...task };
+}
+
+export interface PreparedTaskResult {
+  task: ScheduledTask;
+  currentBatteryPercent: number | null;
+  switchedToFullForCharging: boolean;
+  fullSwitchWarning: string | null;
+}
+
+/**
+ * Async helper for chat & tools: creates the rule, waits for immediate evaluation
+ * when condition is already met, and ensures charging isn't stuck at 80% when
+ * waiting for a 98%/100% target.
+ */
+export async function createAndPrepareScheduledTask(
+  input: CreateScheduledTaskInput,
+): Promise<PreparedTaskResult> {
+  const created = createScheduledTask(input, { skipImmediateEvaluate: true });
+  let currentBatteryPercent: number | null = null;
+  let switchedToFullForCharging = false;
+  let fullSwitchWarning: string | null = null;
+
+  if (
+    created.triggerType === "battery_gte" &&
+    created.actionType === "set_battery_mode"
+  ) {
+    const th = created.threshold ?? 100;
+    const batState = await readBatteryState(true);
+    currentBatteryPercent = batState.percent;
+    const alreadyReached =
+      batState.percent !== null &&
+      (batState.percent >= th ||
+        (th >= 100 && batState.isFullyCharged && batState.percent >= 99));
+
+    if (alreadyReached) {
+      lastBatteryCheckAt = 0;
+      await evaluateTasks();
+    } else if (
+      th > 80 &&
+      created.actionArgs.mode !== "full" &&
+      getBatteryMode() !== "full"
+    ) {
+      try {
+        await setBatteryMode("full", false);
+        switchedToFullForCharging = true;
+      } catch (error) {
+        fullSwitchWarning =
+          error instanceof Error
+            ? error.message
+            : "Mode baterai saat ini masih di bawah 100%; pastikan mode Full Capacity aktif agar baterai bisa mengisi sampai target.";
+      }
+    }
+  } else if (created.triggerType !== "timer") {
+    lastTempCheckAt = 0;
+    await evaluateTasks();
+  }
+
+  const latest = tasks.find((t) => t.id === created.id) ?? created;
+  return {
+    task: { ...latest },
+    currentBatteryPercent,
+    switchedToFullForCharging,
+    fullSwitchWarning,
+  };
 }
 
 export function deleteScheduledTask(idOrAll: string): {
@@ -301,14 +412,14 @@ async function executeTaskAction(task: ScheduledTask) {
         const raw = String(task.actionArgs.mode ?? "balanced").toLowerCase();
         const mode: BatteryMode =
           raw === "full" || raw === "lifespan" ? raw : "balanced";
-        await setBatteryMode(mode);
+        await setBatteryMode(mode, true, 120, "chat");
         resultMessage = `Battery Health Charging dipindahkan ke ${formatModeLabel(mode)}.`;
         break;
       }
       case "set_fan_mode": {
         const raw = String(task.actionArgs.mode ?? "standard").toLowerCase();
         const mode: FanMode = raw === "performance" ? "performance" : "standard";
-        await setFanMode(mode);
+        await setFanMode(mode, { isManual: true, durationMinutes: 60, source: "chat" });
         resultMessage = `Mode kipas diubah ke ${mode}.`;
         break;
       }
@@ -399,130 +510,154 @@ async function triggerTaskCondition(task: ScheduledTask, reasonDetail: string) {
   );
 }
 
-export async function evaluateTasks() {
-  if (isTickRunning) return;
-  const activeTasks = tasks.filter(
-    (t) => t.enabled && (t.status === "watching" || t.status === "waiting_delay"),
-  );
-  // ZERO OVERHEAD when no tasks are active!
-  if (activeTasks.length === 0) return;
+export async function evaluateTasks(): Promise<void> {
+  if (isTickRunning && activeTickPromise) {
+    rerunEvaluateRequested = true;
+    await activeTickPromise;
+    return;
+  }
 
-  isTickRunning = true;
-  try {
-    const now = Date.now();
+  const runLoop = async () => {
+    do {
+      rerunEvaluateRequested = false;
+      const activeTasks = tasks.filter(
+        (t) =>
+          t.enabled &&
+          (t.status === "watching" || t.status === "waiting_delay"),
+      );
+      // ZERO OVERHEAD when no tasks are active!
+      if (activeTasks.length === 0) break;
 
-    // 1. Check any waiting_delay timers first (0 PowerShell cost!)
-    for (const task of activeTasks) {
-      if (task.status === "waiting_delay" && task.executeAt) {
-        if (now >= Date.parse(task.executeAt)) {
-          await executeTaskAction(task);
-        }
-      }
-    }
+      const now = Date.now();
 
-    // Re-filter watching tasks
-    const watchingTasks = tasks.filter(
-      (t) => t.enabled && t.status === "watching",
-    );
-    if (watchingTasks.length === 0) return;
-
-    // 2. Zero-cost RAM triggers using Node os module
-    const needsRam = watchingTasks.some((t) => t.triggerType === "ram_gte");
-    if (needsRam) {
-      const total = os.totalmem();
-      const free = os.freemem();
-      const ramPct = Math.round(((total - free) / total) * 100);
-      for (const task of watchingTasks) {
-        if (task.triggerType !== "ram_gte") continue;
-        const th = task.threshold ?? 85;
-        if (task.waitingReset) {
-          if (ramPct <= th - 8) {
-            task.waitingReset = false;
-            saveTasks();
-          }
-          continue;
-        }
-        if (ramPct >= th) {
-          await triggerTaskCondition(task, `RAM mencapai ${ramPct}%`);
-        }
-      }
-    }
-
-    // 3. Battery % triggers (throttled to every 30s, ONLY if a battery rule is watching!)
-    const batteryTasks = watchingTasks.filter(
-      (t) => t.triggerType === "battery_gte" || t.triggerType === "battery_lte",
-    );
-    if (
-      batteryTasks.length > 0 &&
-      now - lastBatteryCheckAt >= BATTERY_POLL_INTERVAL_MS
-    ) {
-      lastBatteryCheckAt = now;
-      const batteryPct = await readBatteryPercent(true);
-      if (batteryPct !== null) {
-        const currentBatteryMode = getBatteryMode();
-        for (const task of batteryTasks) {
-          const th = task.threshold ?? (task.triggerType === "battery_gte" ? 100 : 20);
-          if (task.triggerType === "battery_gte") {
-            if (task.waitingReset) {
-              // Re-arm once battery drops below threshold-5 OR user switches back to Full Capacity mode
-              if (
-                batteryPct <= th - 5 ||
-                (task.actionType === "set_battery_mode" &&
-                  task.actionArgs.mode !== "full" &&
-                  currentBatteryMode === "full" &&
-                  batteryPct < th)
-              ) {
-                task.waitingReset = false;
-                saveTasks();
-              }
-              continue;
-            }
-            if (batteryPct >= th) {
-              await triggerTaskCondition(task, `Baterai mencapai ${batteryPct}%`);
-            }
-          } else if (task.triggerType === "battery_lte") {
-            if (task.waitingReset) {
-              if (batteryPct >= th + 5) {
-                task.waitingReset = false;
-                saveTasks();
-              }
-              continue;
-            }
-            if (batteryPct <= th) {
-              await triggerTaskCondition(task, `Baterai turun ke ${batteryPct}%`);
-            }
+      // 1. Check any waiting_delay timers first (0 PowerShell cost!)
+      for (const task of activeTasks) {
+        if (task.status === "waiting_delay" && task.executeAt) {
+          if (now >= Date.parse(task.executeAt)) {
+            await executeTaskAction(task);
           }
         }
       }
-    }
 
-    // 4. CPU Temp triggers (throttled to every 30s, ONLY if a temp rule is watching!)
-    const tempTasks = watchingTasks.filter(
-      (t) => t.triggerType === "cpu_temp_gte",
-    );
-    if (tempTasks.length > 0 && now - lastTempCheckAt >= TEMP_POLL_INTERVAL_MS) {
-      lastTempCheckAt = now;
-      const status = await getSystemStatus();
-      const temp = status.temperatureCelsius;
-      if (temp !== null) {
-        for (const task of tempTasks) {
+      // Re-filter watching tasks
+      const watchingTasks = tasks.filter(
+        (t) => t.enabled && t.status === "watching",
+      );
+      if (watchingTasks.length === 0) continue;
+
+      // 2. Zero-cost RAM triggers using Node os module
+      const needsRam = watchingTasks.some((t) => t.triggerType === "ram_gte");
+      if (needsRam) {
+        const total = os.totalmem();
+        const free = os.freemem();
+        const ramPct = Math.round(((total - free) / total) * 100);
+        for (const task of watchingTasks) {
+          if (task.triggerType !== "ram_gte") continue;
           const th = task.threshold ?? 85;
           if (task.waitingReset) {
-            if (temp <= th - 8) {
+            if (ramPct <= th - 8) {
               task.waitingReset = false;
               saveTasks();
             }
             continue;
           }
-          if (temp >= th) {
-            await triggerTaskCondition(task, `Suhu CPU mencapai ${temp.toFixed(0)}°C`);
+          if (ramPct >= th) {
+            await triggerTaskCondition(task, `RAM mencapai ${ramPct}%`);
           }
         }
       }
-    }
-  } finally {
+
+      // 3. Battery % triggers (throttled to every 10s, ONLY if a battery rule is watching!)
+      const batteryTasks = watchingTasks.filter(
+        (t) => t.triggerType === "battery_gte" || t.triggerType === "battery_lte",
+      );
+      if (
+        batteryTasks.length > 0 &&
+        now - lastBatteryCheckAt >= BATTERY_POLL_INTERVAL_MS
+      ) {
+        lastBatteryCheckAt = now;
+        const batState = await readBatteryState(true);
+        const batteryPct = batState.percent;
+        if (batteryPct !== null) {
+          const currentBatteryMode = getBatteryMode();
+          for (const task of batteryTasks) {
+            const th = task.threshold ?? (task.triggerType === "battery_gte" ? 100 : 20);
+            // On ASUS laptops, EC/Windows often reports 99% with BatteryStatus=3 (Fully Charged)
+            const reachedTarget =
+              batteryPct >= th ||
+              (th >= 100 && batState.isFullyCharged && batteryPct >= 99);
+
+            if (task.triggerType === "battery_gte") {
+              if (task.waitingReset) {
+                // Re-arm once battery drops below threshold-5 OR user switches back to Full Capacity mode
+                if (
+                  batteryPct <= th - 5 ||
+                  (task.actionType === "set_battery_mode" &&
+                    task.actionArgs.mode !== "full" &&
+                    currentBatteryMode === "full" &&
+                    !reachedTarget)
+                ) {
+                  task.waitingReset = false;
+                  saveTasks();
+                }
+                continue;
+              }
+              if (reachedTarget) {
+                const label =
+                  th >= 100 && batteryPct < 100
+                    ? `Baterai penuh (${batteryPct}% Fully Charged)`
+                    : `Baterai mencapai ${batteryPct}%`;
+                await triggerTaskCondition(task, label);
+              }
+            } else if (task.triggerType === "battery_lte") {
+              if (task.waitingReset) {
+                if (batteryPct >= th + 5) {
+                  task.waitingReset = false;
+                  saveTasks();
+                }
+                continue;
+              }
+              if (batteryPct <= th) {
+                await triggerTaskCondition(task, `Baterai turun ke ${batteryPct}%`);
+              }
+            }
+          }
+        }
+      }
+
+      // 4. CPU Temp triggers (throttled to every 30s, ONLY if a temp rule is watching!)
+      const tempTasks = watchingTasks.filter(
+        (t) => t.triggerType === "cpu_temp_gte",
+      );
+      if (tempTasks.length > 0 && now - lastTempCheckAt >= TEMP_POLL_INTERVAL_MS) {
+        lastTempCheckAt = now;
+        const status = await getSystemStatus();
+        const temp = status.temperatureCelsius;
+        if (temp !== null) {
+          for (const task of tempTasks) {
+            const th = task.threshold ?? 85;
+            if (task.waitingReset) {
+              if (temp <= th - 8) {
+                task.waitingReset = false;
+                saveTasks();
+              }
+              continue;
+            }
+            if (temp >= th) {
+              await triggerTaskCondition(task, `Suhu CPU mencapai ${temp.toFixed(0)}°C`);
+            }
+          }
+        }
+      }
+    } while (rerunEvaluateRequested);
+  };
+
+  isTickRunning = true;
+  activeTickPromise = runLoop().finally(() => {
     isTickRunning = false;
-  }
+    activeTickPromise = null;
+  });
+  await activeTickPromise;
 }
 
 async function handlePowerEvent(type: "power_plugged" | "power_unplugged") {
@@ -541,6 +676,7 @@ export function initializeTaskScheduler() {
   if (initialized) return;
   initialized = true;
   loadTasks();
+  setPendingBatteryTargetChecker(getPendingHighBatteryTargetRule);
 
   powerMonitor.on("on-ac", () => {
     void handlePowerEvent("power_plugged");
@@ -622,13 +758,23 @@ export function parseNaturalTaskInstruction(
   let actionType: TaskActionType | null = null;
   let actionArgs: Record<string, unknown> = {};
 
-  if (/\b(balanced|seimbang|80\s*%)\b/.test(text) && !/\bssd\b/.test(text)) {
+  if (
+    (/\b(balanced|seimbang)\b/.test(text) ||
+      /(?:ke|jadi|menjadi|mode)\s*80\s*%/.test(text)) &&
+    !/\bssd\b/.test(text)
+  ) {
     actionType = "set_battery_mode";
     actionArgs = { mode: "balanced" };
-  } else if (/\b(lifespan|maximum lifespan|hemat baterai|60\s*%)\b/.test(text)) {
+  } else if (
+    /\b(lifespan|maximum lifespan|hemat baterai)\b/.test(text) ||
+    /(?:ke|jadi|menjadi|mode)\s*60\s*%/.test(text)
+  ) {
     actionType = "set_battery_mode";
     actionArgs = { mode: "lifespan" };
-  } else if (/\b(full capacity|mode full|cas penuh)\b/.test(text)) {
+  } else if (
+    /\b(full capacity|mode full|cas penuh)\b/.test(text) ||
+    /(?:ke|jadi|menjadi|mode)\s*(?:full\b|100\s*%)/.test(text)
+  ) {
     actionType = "set_battery_mode";
     actionArgs = { mode: "full" };
   } else if (/\b(kipas|fan)\b/.test(text)) {
@@ -653,8 +799,18 @@ export function parseNaturalTaskInstruction(
   // 4. Detect trigger
   const pctMatch = text.match(/(\d{1,3})\s*%/);
   const pctVal = pctMatch ? Math.min(100, Math.max(1, Number(pctMatch[1]))) : undefined;
+  const hasConditionIntent =
+    /\b(kalo|kalau|jika|bila|saat|pas|ketika|nanti|sudah|udah|udh|sampai|sampe|mencapai|penuh|dibawah|di bawah|kurang dari|turun|low|habis)\b|>=|<=/.test(
+      text,
+    );
+  const mentionsBattery = /\b(baterai|batre|batrai|battery|cas|penuh)\b/.test(text);
+  const impliedBatteryPercentTrigger =
+    actionType === "set_battery_mode" &&
+    pctVal !== undefined &&
+    hasConditionIntent &&
+    !/\b(ram|cpu|gpu|suhu)\b/.test(text);
 
-  if (/\b(baterai|batre|batrai|battery|cas|penuh)\b/.test(text)) {
+  if (mentionsBattery || impliedBatteryPercentTrigger) {
     if (/\b(dibawah|di bawah|kurang dari|<=|turun|low|habis)\b/.test(text)) {
       return {
         triggerType: "battery_lte",
@@ -665,7 +821,10 @@ export function parseNaturalTaskInstruction(
         repeat,
       };
     }
-    if (pctVal !== undefined || /\b(penuh|full|100)\b/.test(text)) {
+    if (
+      hasConditionIntent &&
+      (pctVal !== undefined || /\b(penuh|full|100)\b/.test(text))
+    ) {
       return {
         triggerType: "battery_gte",
         threshold: pctVal ?? 100,

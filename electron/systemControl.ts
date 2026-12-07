@@ -177,6 +177,27 @@ let calmLoadStreak = 0;
 let lastFullHardwareCycleAt = 0;
 let lastBatteryGuardPollAt = 0;
 let prevCpuTotals: { idle: number; total: number } | null = null;
+let pendingBatteryTargetChecker:
+  | (() => { id: string; threshold: number; title: string } | null)
+  | null = null;
+
+export function setPendingBatteryTargetChecker(
+  checker: () => { id: string; threshold: number; title: string } | null,
+) {
+  pendingBatteryTargetChecker = checker;
+}
+
+export function hasActiveFanOverride(): boolean {
+  return manualFanOverrideMode !== null && manualFanOverrideUntil > Date.now();
+}
+
+export function hasActiveBatteryOverride(): boolean {
+  return (
+    (manualBatteryOverrideMode !== null &&
+      manualBatteryOverrideUntil > Date.now()) ||
+    Boolean(pendingBatteryTargetChecker?.())
+  );
+}
 
 const MEMORY_CLEANUP_COOLDOWN_MS = 10 * 60 * 1000;
 const BATTERY_AUTO_COOLDOWN_MS = 10 * 60 * 1000;
@@ -633,15 +654,25 @@ function getFanMode(): FanMode {
     : "standard";
 }
 
-let cachedBatteryPercent: number | null = null;
-let lastBatteryReadAt = 0;
-let pendingBatteryRead: Promise<number | null> | null = null;
-const BATTERY_CACHE_TTL_MS = 15_000;
+export interface BatteryStateSample {
+  percent: number | null;
+  isFullyCharged: boolean;
+  batteryStatusCode: number | null;
+}
 
-export async function readBatteryPercent(force = false): Promise<number | null> {
+let cachedBatteryState: BatteryStateSample = {
+  percent: null,
+  isFullyCharged: false,
+  batteryStatusCode: null,
+};
+let lastBatteryReadAt = 0;
+let pendingBatteryRead: Promise<BatteryStateSample> | null = null;
+const BATTERY_CACHE_TTL_MS = 10_000;
+
+export async function readBatteryState(force = false): Promise<BatteryStateSample> {
   const now = Date.now();
   if (!force && lastBatteryReadAt > 0 && now - lastBatteryReadAt < BATTERY_CACHE_TTL_MS) {
-    return cachedBatteryPercent;
+    return cachedBatteryState;
   }
   if (pendingBatteryRead) return pendingBatteryRead;
 
@@ -650,29 +681,50 @@ export async function readBatteryPercent(force = false): Promise<number | null> 
       const output = await runPowerShell(`
         $bat = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($bat -and $null -ne $bat.EstimatedChargeRemaining) {
-          [int]$bat.EstimatedChargeRemaining
+          [pscustomobject]@{
+            percent = [int]$bat.EstimatedChargeRemaining
+            status = [int]$bat.BatteryStatus
+          } | ConvertTo-Json -Compress
         } else {
           Add-Type -AssemblyName System.Windows.Forms
           $ps = [System.Windows.Forms.SystemInformation]::PowerStatus
           if ($ps.BatteryChargeStatus -ne 'NoSystemBattery') {
-            [math]::Round($ps.BatteryLifePercent * 100)
+            [pscustomobject]@{
+              percent = [int][math]::Round($ps.BatteryLifePercent * 100)
+              status = if ($ps.BatteryLifePercent -ge 1) { 3 } elseif ($ps.PowerLineStatus -eq 'Online') { 2 } else { 1 }
+            } | ConvertTo-Json -Compress
           }
         }
       `);
-      const parsed = Number.parseInt(output, 10);
-      const valid = Number.isFinite(parsed) && parsed >= 0 && parsed <= 100 ? parsed : null;
-      cachedBatteryPercent = valid;
+      if (output) {
+        const parsed = JSON.parse(output) as { percent?: unknown; status?: unknown };
+        const pct = Number(parsed.percent);
+        const st = Number(parsed.status);
+        const validPct = Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : null;
+        const validStatus = Number.isFinite(st) ? st : null;
+        cachedBatteryState = {
+          percent: validPct,
+          // Win32_Battery.BatteryStatus: 3 = Fully Charged; some ASUS laptops report 100% with status 2 (AC)
+          isFullyCharged: validStatus === 3 || validPct === 100,
+          batteryStatusCode: validStatus,
+        };
+      }
       lastBatteryReadAt = Date.now();
-      return valid;
+      return cachedBatteryState;
     } catch {
       lastBatteryReadAt = Date.now();
-      return cachedBatteryPercent;
+      return cachedBatteryState;
     } finally {
       pendingBatteryRead = null;
     }
   })();
 
   return pendingBatteryRead;
+}
+
+export async function readBatteryPercent(force = false): Promise<number | null> {
+  const state = await readBatteryState(force);
+  return state.percent;
 }
 
 export function getBatteryMode(): BatteryMode {
@@ -991,8 +1043,12 @@ async function evaluateAutoBatteryOnFull(
   batteryPercent: number | null,
   onBattery: boolean,
   currentMode: BatteryMode,
+  isFullyCharged = false,
 ) {
   if (!automationSettings.autoBatteryProtectionEnabled) return;
+  // Never compete with an active user-scheduled battery target rule (e.g. >= 98% or >= 100% + delay)
+  if (pendingBatteryTargetChecker?.()) return;
+
   if (onBattery || currentMode !== "full" || batteryPercent === null) {
     if (batteryPercent !== null && batteryPercent < 98) {
       batteryFullReachedAt = null;
@@ -1001,7 +1057,9 @@ async function evaluateAutoBatteryOnFull(
     return;
   }
 
-  if (batteryPercent < 100) {
+  const reachedFull =
+    batteryPercent >= 100 || (isFullyCharged && batteryPercent >= 99);
+  if (!reachedFull) {
     if (batteryPercent < 98) {
       batteryFullReachedAt = null;
       batteryFullNotified = false;
@@ -1093,8 +1151,10 @@ async function runAutomationCycle() {
   const currentBatteryMode = getBatteryMode();
   const currentFanMode = getFanMode();
 
-  // Lightweight battery-full protection check (only polls battery % every 45s while AC + Full Capacity!)
+  // Lightweight battery-full protection check (skipped while a user chat battery target rule is active!)
+  const pendingBatteryRule = pendingBatteryTargetChecker?.() ?? null;
   if (
+    !pendingBatteryRule &&
     automationSettings.autoBatteryProtectionEnabled &&
     !onBattery &&
     currentBatteryMode === "full" &&
@@ -1102,8 +1162,13 @@ async function runAutomationCycle() {
   ) {
     lastBatteryGuardPollAt = now;
     try {
-      const pct = await readBatteryPercent(true);
-      await evaluateAutoBatteryOnFull(pct, onBattery, currentBatteryMode);
+      const batState = await readBatteryState(true);
+      await evaluateAutoBatteryOnFull(
+        batState.percent,
+        onBattery,
+        currentBatteryMode,
+        batState.isFullyCharged,
+      );
     } catch (error) {
       lastError =
         error instanceof Error
@@ -1158,8 +1223,10 @@ async function runAutomationCycle() {
   }
 
   try {
-    // 1. Auto Battery Protection (Full Capacity -> Balanced on 100% OR Gaming / Heavy Multi-App Work!)
+    // 1. Auto Battery Protection (skipped while user has an active battery target rule like >= 98% / 100%!)
+    const activeTargetRule = pendingBatteryTargetChecker?.() ?? null;
     if (
+      !activeTargetRule &&
       automationSettings.autoBatteryProtectionEnabled &&
       !status.onBattery &&
       status.batteryMode === "full"
@@ -1168,6 +1235,7 @@ async function runAutomationCycle() {
         status.batteryPercent,
         status.onBattery,
         status.batteryMode,
+        cachedBatteryState.isFullyCharged,
       );
 
       // Re-check mode in case battery-full check just switched it
@@ -1177,7 +1245,8 @@ async function runAutomationCycle() {
         isHeavyOrGaming &&
         heavyLoadStreak >= 2 &&
         batteryCooldownElapsed &&
-        now >= manualFullOverrideUntil
+        now >= manualFullOverrideUntil &&
+        now >= manualBatteryOverrideUntil
       ) {
         await setBatteryMode("balanced", false);
         lastBatteryAutoChangeAt = now;
