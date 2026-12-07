@@ -94,6 +94,7 @@ import {
 } from "./laptop_care";
 import { detectOllamaStatus, startOllamaService } from "./ai/ollama_provider";
 import {
+  ensureElevatedStartupOnAdminBoot,
   getStartupAppStatus,
   openWindowsStartupSettings,
   setStartupAppEnabled,
@@ -132,6 +133,8 @@ let compactPosition: { x: number; y: number } | null = null;
 let isExpanded = false;
 let isAlwaysOnTop = true;
 let isStartupEnabled = false;
+let isElevatedStartupMode = false;
+let isRunningAsAdmin = false;
 let activeStreamAbort: AbortController | null = null;
 
 function getDefaultWindowPosition(width: number, height: number) {
@@ -305,13 +308,17 @@ function buildTrayMenu() {
       },
     },
     {
-      label: "Jalankan saat Windows Startup (Startup Apps)",
+      label: isElevatedStartupMode
+        ? "Auto-Start Admin saat Boot (Task Scheduler)"
+        : "Jalankan saat Windows Startup (Startup Apps)",
       type: "checkbox",
       checked: isStartupEnabled,
       click: (item) => {
         void setStartupAppEnabled(item.checked)
           .then((status) => {
             isStartupEnabled = status.enabled;
+            isElevatedStartupMode = status.mode === "elevated_task";
+            isRunningAsAdmin = status.isAdmin;
             tray?.setContextMenu(buildTrayMenu());
             showNotification("Omni Assistant", status.message);
           })
@@ -334,10 +341,23 @@ function buildTrayMenu() {
 }
 
 function syncTrayStartupState() {
-  void getStartupAppStatus()
-    .then((status) => {
+  void ensureElevatedStartupOnAdminBoot()
+    .then(({ status, justRegistered }) => {
       isStartupEnabled = status.enabled;
+      isElevatedStartupMode = status.mode === "elevated_task";
+      isRunningAsAdmin = status.isAdmin;
+      tray?.setToolTip(
+        isRunningAsAdmin
+          ? "Omni Assistant (Admin) — Ctrl+Shift+Space untuk Chat"
+          : "Omni Assistant — Ctrl+Shift+Space untuk Chat",
+      );
       tray?.setContextMenu(buildTrayMenu());
+      if (justRegistered) {
+        showNotification(
+          "Omni Assistant",
+          "✅ Auto-Admin saat Boot aktif! Mulai restart berikutnya, Omni otomatis berjalan sebagai Administrator tanpa perlu Run as Admin lagi.",
+        );
+      }
     })
     .catch(() => {});
 }
@@ -734,6 +754,8 @@ if (gotSingleInstanceLock) {
       async (_event, enabled: boolean) => {
         const status = await setStartupAppEnabled(Boolean(enabled));
         isStartupEnabled = status.enabled;
+        isElevatedStartupMode = status.mode === "elevated_task";
+        isRunningAsAdmin = status.isAdmin;
         tray?.setContextMenu(buildTrayMenu());
         return status;
       },

@@ -1151,15 +1151,24 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
 
   if (cmd === "/startup") {
     const q = arg.toLowerCase();
+    const formatMode = (mode: "elevated_task" | "registry" | "disabled") =>
+      mode === "elevated_task"
+        ? "✅ Auto-Admin Boot (Windows Task Scheduler · tanpa pop-up UAC)"
+        : mode === "registry"
+          ? "✅ Startup Standar (HKCU Registry · non-admin)"
+          : "⚪ Nonaktif";
     if (q === "on" || q === "aktif" || q === "enable") {
       const status = await setStartupAppEnabled(true);
       return {
         handled: true,
-        message: `✅ **Windows Startup Apps Aktif**\n${status.message}\n- **Target:** \`${status.executablePath ?? "-"}\`\n- Sekarang **Omni Assistant** muncul di **Task Manager → Startup apps** dan **Settings → Apps → Startup**.`,
+        message: `✅ **Windows Startup Diaktifkan**\n- **Mode:** ${formatMode(status.mode)}\n- **Sesi Saat Ini:** ${status.isAdmin ? "✅ Administrator" : "⚠️ Standar"}\n- **Keterangan:** ${status.message}\n- **Target:** \`${status.executablePath ?? "-"}\``,
         toolActions: [
           {
             tool: "set_windows_startup",
-            summary: "Aktif di Windows Startup Apps",
+            summary:
+              status.mode === "elevated_task"
+                ? "Auto-Admin Boot aktif (Task Scheduler)"
+                : "Aktif di Windows Startup Apps",
             ok: true,
           },
         ],
@@ -1169,11 +1178,11 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
       const status = await setStartupAppEnabled(false);
       return {
         handled: true,
-        message: `🛑 **Windows Startup Apps Dinonaktifkan**\n${status.message}`,
+        message: `🛑 **Windows Startup Dinonaktifkan**\n- **Mode:** ${formatMode(status.mode)}\n- **Keterangan:** ${status.message}`,
         toolActions: [
           {
             tool: "set_windows_startup",
-            summary: "Dinonaktifkan dari Windows Startup Apps",
+            summary: "Dinonaktifkan dari Windows Startup",
             ok: true,
           },
         ],
@@ -1182,7 +1191,7 @@ export async function tryHandleLocalSlashCommand(rawContent: string): Promise<{
     const status = await getStartupAppStatus();
     return {
       handled: true,
-      message: `### Status Windows Startup Apps\n- **Status:** ${status.enabled ? "✅ Aktif" : "⚪ Nonaktif"}\n- **Keterangan:** ${status.message}\n- **Target:** \`${status.executablePath ?? "-"}\`\n\n_Ketik \`/startup on\` untuk memasukkan Omni ke Startup Apps, atau \`/startup off\` untuk menonaktifkan._`,
+      message: `### Status Auto-Start Windows & Hak Akses\n- **Mode Startup:** ${formatMode(status.mode)}\n- **Sesi Saat Ini:** ${status.isAdmin ? "✅ Administrator (ASUS WMI siap)" : "⚠️ Mode Standar"}\n- **Keterangan:** ${status.message}\n- **Target:** \`${status.executablePath ?? "-"}\`\n\n_Ketik \`/startup on\` untuk mengaktifkan atau \`/startup off\` untuk mematikan._`,
     };
   }
 

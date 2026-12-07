@@ -72,6 +72,12 @@ export interface SystemStatus {
   workloadSummary: string;
   heavyAppCount: number;
   batteryFullCountdownMinutes: number | null;
+  pendingBatteryRule?: {
+    id: string;
+    threshold: number;
+    title: string;
+  } | null;
+  isAdmin?: boolean;
   activeOverrides?: {
     fan: {
       mode: FanMode;
@@ -281,6 +287,10 @@ export interface LaptopHealthReport {
 
 export interface StartupAppStatus {
   enabled: boolean;
+  mode: "elevated_task" | "registry" | "disabled";
+  isAdmin: boolean;
+  elevatedTaskRegistered: boolean;
+  elevatedTaskPathMatches: boolean;
   disabledByWindowsTaskManager: boolean;
   supported: boolean;
   executablePath: string | null;

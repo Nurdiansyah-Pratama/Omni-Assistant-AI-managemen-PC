@@ -365,8 +365,9 @@ function getSystemModeIndicator(
 ): SystemModeIndicator {
   const fanOverride = status?.activeOverrides?.fan ?? null;
   const batOverride = status?.activeOverrides?.battery ?? null;
+  const pendingBatteryRule = status?.pendingBatteryRule ?? null;
 
-  if (fanOverride || batOverride) {
+  if (fanOverride || batOverride || pendingBatteryRule) {
     const parts: string[] = [];
     if (fanOverride) {
       parts.push(
@@ -382,11 +383,21 @@ function getSystemModeIndicator(
             : "Balanced 80%";
       parts.push(`Baterai ${batLabel} (~${batOverride.remainingMinutes} mnt)`);
     }
+    if (pendingBatteryRule) {
+      parts.push(`Menunggu target baterai ${pendingBatteryRule.threshold}%`);
+    }
     const isFromChat =
-      fanOverride?.source === "chat" || batOverride?.source === "chat";
+      fanOverride?.source === "chat" ||
+      batOverride?.source === "chat" ||
+      Boolean(pendingBatteryRule);
     return {
       kind: "chat",
-      label: isFromChat ? "Sesuai Request Chat" : "Mode Manual",
+      label:
+        pendingBatteryRule && !fanOverride && !batOverride
+          ? `Target Baterai ${pendingBatteryRule.threshold}%`
+          : isFromChat
+            ? "Sesuai Request Chat"
+            : "Mode Manual",
       tooltip: `${isFromChat ? "Berjalan sesuai request chat" : "Berjalan sesuai pengaturan manual"}: ${parts.join(" · ")}. Klik untuk lihat atau kembalikan otomatis.`,
     };
   }

@@ -126,7 +126,30 @@ function getTasksFile() {
 
 function loadTasks() {
   const loaded = readJsonFile<ScheduledTask[]>(getTasksFile(), []);
-  tasks = Array.isArray(loaded) ? loaded : [];
+  const rawList = Array.isArray(loaded) ? loaded : [];
+
+  // Auto-clean stale duplicate active battery_gte / battery_lte -> set_battery_mode rules
+  // left over from earlier versions (keep only the newest active rule per trigger type).
+  const seenActiveBatteryTriggers = new Set<string>();
+  let removedDuplicates = false;
+  tasks = rawList.filter((item) => {
+    const isActiveBatteryRule =
+      item.enabled &&
+      (item.status === "watching" || item.status === "waiting_delay") &&
+      (item.triggerType === "battery_gte" || item.triggerType === "battery_lte") &&
+      item.actionType === "set_battery_mode";
+    if (!isActiveBatteryRule) return true;
+    if (seenActiveBatteryTriggers.has(item.triggerType)) {
+      removedDuplicates = true;
+      return false;
+    }
+    seenActiveBatteryTriggers.add(item.triggerType);
+    return true;
+  });
+
+  if (removedDuplicates) {
+    saveTasks();
+  }
 }
 
 function saveTasks() {

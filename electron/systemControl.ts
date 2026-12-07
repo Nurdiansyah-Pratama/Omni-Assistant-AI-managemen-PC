@@ -17,6 +17,7 @@ import { readWindowsHardware } from "./windowsHardware";
 import { showNotification } from "./notification_service";
 import { addDecision } from "./memory_manager";
 import { recordThermalTelemetryAndAdvise } from "./laptop_care";
+import { isProcessElevated } from "./startup_manager";
 
 const execFileAsync = promisify(execFile);
 const POWERSHELL = path.join(
@@ -79,6 +80,12 @@ export interface SystemStatus {
   workloadSummary: string;
   heavyAppCount: number;
   batteryFullCountdownMinutes: number | null;
+  pendingBatteryRule: {
+    id: string;
+    threshold: number;
+    title: string;
+  } | null;
+  isAdmin: boolean;
   activeOverrides: {
     fan: {
       mode: FanMode;
@@ -359,6 +366,139 @@ export function classifyWorkload(input: {
 
 function getSettingsFile() {
   return path.join(app.getPath("userData"), "system-automation.json");
+}
+
+function getHardwareStateFile() {
+  return path.join(app.getPath("userData"), "hardware-state.json");
+}
+
+interface PersistedHardwareState {
+  fanMode?: FanMode;
+  batteryMode?: BatteryMode;
+  updatedAt?: string;
+}
+
+function loadHardwareState() {
+  try {
+    const raw = JSON.parse(
+      fs.readFileSync(getHardwareStateFile(), "utf8"),
+    ) as PersistedHardwareState;
+    if (raw.fanMode === "standard" || raw.fanMode === "performance") {
+      lastAppliedFanMode = raw.fanMode;
+    }
+    if (
+      raw.batteryMode === "full" ||
+      raw.batteryMode === "balanced" ||
+      raw.batteryMode === "lifespan"
+    ) {
+      lastAppliedBatteryMode = raw.batteryMode;
+    }
+  } catch {
+    // First boot — no saved hardware state yet
+  }
+}
+
+function saveHardwareState() {
+  try {
+    const filePath = getHardwareStateFile();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const payload: PersistedHardwareState = {
+      ...(lastAppliedFanMode ? { fanMode: lastAppliedFanMode } : {}),
+      ...(lastAppliedBatteryMode ? { batteryMode: lastAppliedBatteryMode } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), "utf8");
+  } catch {
+    // Never crash on hardware state persistence
+  }
+}
+
+export function parseAsusDstsValue(rawResult: unknown): number | null {
+  const num = Number(rawResult);
+  if (!Number.isFinite(num) || num < 0x10000) return null;
+  return num & 0xffff;
+}
+
+let lastAsusSyncAt = 0;
+const ASUS_SYNC_INTERVAL_MS = 90_000;
+
+export async function syncHardwareStateFromAsusWmi(force = false): Promise<{
+  synced: boolean;
+  fanMode: FanMode | null;
+  batteryMode: BatteryMode | null;
+}> {
+  const now = Date.now();
+  if (!force && lastAsusSyncAt > 0 && now - lastAsusSyncAt < ASUS_SYNC_INTERVAL_MS) {
+    return {
+      synced: false,
+      fanMode: lastAppliedFanMode,
+      batteryMode: lastAppliedBatteryMode,
+    };
+  }
+  const elevated = await isProcessElevated();
+  if (!elevated) {
+    return {
+      synced: false,
+      fanMode: lastAppliedFanMode,
+      batteryMode: lastAppliedBatteryMode,
+    };
+  }
+
+  lastAsusSyncAt = now;
+  try {
+    const output = await runPowerShell(`
+      $asus = Get-WmiObject -Namespace root\\wmi -Class AsusAtkWmi_WMNB -ErrorAction Stop
+      if (-not $asus) { exit 0 }
+      $fan = $null
+      $bat = $null
+      try { $fan = $asus.DSTS([uint32]${ASUS_DEVICE.thermalPolicyVivo}).result } catch {}
+      try { $bat = $asus.DSTS([uint32]${ASUS_DEVICE.batteryLimit}).result } catch {}
+      [pscustomobject]@{ fan = $fan; bat = $bat } | ConvertTo-Json -Compress
+    `);
+    if (!output) {
+      return {
+        synced: false,
+        fanMode: lastAppliedFanMode,
+        batteryMode: lastAppliedBatteryMode,
+      };
+    }
+
+    const parsed = JSON.parse(output) as { fan?: unknown; bat?: unknown };
+    const fanVal = parseAsusDstsValue(parsed.fan);
+    const batVal = parseAsusDstsValue(parsed.bat);
+    let changed = false;
+
+    if (fanVal === 2 || fanVal === 0 || fanVal === 1) {
+      const detectedFan: FanMode = fanVal === 2 ? "performance" : "standard";
+      if (lastAppliedFanMode !== detectedFan) {
+        lastAppliedFanMode = detectedFan;
+        changed = true;
+      }
+    }
+    if (batVal === 60 || batVal === 80 || batVal === 100) {
+      const detectedBat: BatteryMode =
+        batVal === 60 ? "lifespan" : batVal === 80 ? "balanced" : "full";
+      if (lastAppliedBatteryMode !== detectedBat) {
+        lastAppliedBatteryMode = detectedBat;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      saveHardwareState();
+    }
+    return {
+      synced: true,
+      fanMode: lastAppliedFanMode,
+      batteryMode: lastAppliedBatteryMode,
+    };
+  } catch {
+    return {
+      synced: false,
+      fanMode: lastAppliedFanMode,
+      batteryMode: lastAppliedBatteryMode,
+    };
+  }
 }
 
 function readAsusValue(section: string) {
@@ -752,7 +892,7 @@ async function setAsusDevice(deviceId: number, value: number) {
 
     if (/access (is )?denied|unauthorized|0x80041003/i.test(message)) {
       throw new Error(
-        "Akses ASUS WMI ditolak. Tutup Omni lalu jalankan `npm run dev:admin`.",
+        "Akses ASUS WMI membutuhkan izin Administrator. Tutup Omni, lalu buka sekali dengan klik kanan → Run as administrator (setelah itu Omni otomatis mengaktifkan Auto-Admin saat boot).",
       );
     }
 
@@ -805,6 +945,7 @@ export async function setFanMode(
   await setAsusDevice(ASUS_DEVICE.thermalPolicyVivo, value);
   lastAppliedFanMode = mode;
   lastFanChangeAt = Date.now();
+  saveHardwareState();
   if (options?.isManual) {
     const mins = Math.max(
       5,
@@ -835,6 +976,7 @@ export async function setBatteryMode(
   const value = mode === "lifespan" ? 60 : mode === "balanced" ? 80 : 100;
   await setAsusDevice(ASUS_DEVICE.batteryLimit, value);
   lastAppliedBatteryMode = mode;
+  saveHardwareState();
   if (isManual) {
     const mins = Math.max(
       5,
@@ -936,13 +1078,19 @@ export async function getSystemStatus(
 
   const task = (async () => {
     try {
-      const [libreHardware, windowsHardware, topMemoryProcesses, batteryPercent] =
+      const [libreHardware, windowsHardware, topMemoryProcesses, batteryPercent, isAdmin] =
         await Promise.all([
           readLibreHardwareMonitor(),
           readWindowsHardware(),
           readTopMemoryProcesses(),
           readBatteryPercent(),
+          isProcessElevated(),
         ]);
+
+      // Periodically sync real ASUS EC state when running as Admin (catches MyASUS changes)
+      if (isAdmin) {
+        await syncHardwareStateFromAsusWmi(false);
+      }
 
       // Only read fallback ACPI temperature if LibreHardwareMonitor is not providing it
       const fallbackTemperature =
@@ -1018,6 +1166,8 @@ export async function getSystemStatus(
         workloadSummary: workload.summary,
         heavyAppCount: workload.heavyAppCount,
         batteryFullCountdownMinutes: getBatteryFullCountdownMinutes(),
+        pendingBatteryRule: pendingBatteryTargetChecker?.() ?? null,
+        isAdmin,
         activeOverrides: getActiveOverridesSnapshot(),
         samsungMagician,
         automationEnabled: automationSettings.enabled,
@@ -1364,8 +1514,10 @@ function restartAutomationTimer() {
 
 export function initializeSystemControl() {
   loadSettings();
+  loadHardwareState();
   // Prime CPU baseline without spawning heavy PowerShell at boot!
   sampleNativeCpuLoadPercent();
+  void syncHardwareStateFromAsusWmi(true);
   restartAutomationTimer();
 }
 
