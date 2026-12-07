@@ -24,6 +24,8 @@ export function maskSecret(provider: string, value?: string) {
   if (provider === "openai") return "sk-....";
   if (provider === "gemini") return "AIza....";
   if (provider === "anthropic") return "sk-ant-....";
+  if (provider === "groq") return "gsk_....";
+  if (provider === "openrouter") return "sk-or-....";
   if (provider === "huggingface") return "hf_....";
 
   return "****";

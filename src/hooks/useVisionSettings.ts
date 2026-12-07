@@ -17,7 +17,9 @@ const fallbackSettings: VisionSettings = {
   openaiModel: "gpt-4.1-mini",
   geminiModel: "gemini-2.5-flash",
   anthropicModel: "claude-sonnet-4-5",
-  huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
+  groqModel: "llama-3.3-70b-versatile",
+  openRouterModel: "openrouter/free",
+  huggingFaceModel: "meta-llama/Llama-3.1-8B-Instruct",
   ollamaModel: "qwen3:4b",
   ollamaBaseUrl: "http://127.0.0.1:11434",
   ollamaEnabled: true,
@@ -26,15 +28,21 @@ const fallbackSettings: VisionSettings = {
   hasOpenaiApiKey: false,
   hasGeminiApiKey: false,
   hasAnthropicApiKey: false,
+  hasGroqApiKey: false,
+  hasOpenRouterApiKey: false,
   hasHuggingFaceApiKey: false,
   maskedOpenaiApiKey: "",
   maskedGeminiApiKey: "",
   maskedAnthropicApiKey: "",
+  maskedGroqApiKey: "",
+  maskedOpenRouterApiKey: "",
   maskedHuggingFaceApiKey: "",
   providerStatus: {
     openai: offline,
     gemini: offline,
     anthropic: offline,
+    groq: offline,
+    openrouter: offline,
     huggingface: offline,
     ollama: {
       status: "offline",
@@ -92,6 +100,8 @@ export function useVisionSettings() {
       ? settings.hasOpenaiApiKey ||
         settings.hasGeminiApiKey ||
         settings.hasAnthropicApiKey ||
+        settings.hasGroqApiKey ||
+        settings.hasOpenRouterApiKey ||
         settings.hasHuggingFaceApiKey ||
         settings.ollamaEnabled
       : settings.provider === "openai"
@@ -100,9 +110,13 @@ export function useVisionSettings() {
           ? settings.hasGeminiApiKey
           : settings.provider === "anthropic"
             ? settings.hasAnthropicApiKey
-            : settings.provider === "ollama"
-              ? true
-              : settings.hasHuggingFaceApiKey;
+            : settings.provider === "groq"
+              ? settings.hasGroqApiKey
+              : settings.provider === "openrouter"
+                ? settings.hasOpenRouterApiKey
+                : settings.provider === "ollama"
+                  ? true
+                  : settings.hasHuggingFaceApiKey;
 
   return { settings, isConfigured, isLoading, refresh, save, removeKey, testProvider };
 }

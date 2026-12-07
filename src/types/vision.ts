@@ -2,6 +2,8 @@ export type AiProvider =
   | "openai"
   | "gemini"
   | "anthropic"
+  | "groq"
+  | "openrouter"
   | "huggingface"
   | "ollama";
 export type VisionProvider = AiProvider | "auto";
@@ -43,6 +45,8 @@ export interface VisionSettings {
   openaiModel: string;
   geminiModel: string;
   anthropicModel: string;
+  groqModel: string;
+  openRouterModel: string;
   huggingFaceModel: string;
   ollamaModel: string;
   ollamaBaseUrl: string;
@@ -52,10 +56,14 @@ export interface VisionSettings {
   hasOpenaiApiKey: boolean;
   hasGeminiApiKey: boolean;
   hasAnthropicApiKey: boolean;
+  hasGroqApiKey: boolean;
+  hasOpenRouterApiKey: boolean;
   hasHuggingFaceApiKey: boolean;
   maskedOpenaiApiKey: string;
   maskedGeminiApiKey: string;
   maskedAnthropicApiKey: string;
+  maskedGroqApiKey: string;
+  maskedOpenRouterApiKey: string;
   maskedHuggingFaceApiKey: string;
   providerStatus: Record<AiProvider, ProviderConnectionStatus>;
 }
@@ -65,6 +73,8 @@ export interface VisionSettingsInput {
   openaiModel: string;
   geminiModel: string;
   anthropicModel?: string;
+  groqModel?: string;
+  openRouterModel?: string;
   huggingFaceModel?: string;
   ollamaModel?: string;
   ollamaBaseUrl?: string;
@@ -74,10 +84,14 @@ export interface VisionSettingsInput {
   openaiApiKey?: string;
   geminiApiKey?: string;
   anthropicApiKey?: string;
+  groqApiKey?: string;
+  openRouterApiKey?: string;
   huggingFaceApiKey?: string;
   clearOpenaiApiKey?: boolean;
   clearGeminiApiKey?: boolean;
   clearAnthropicApiKey?: boolean;
+  clearGroqApiKey?: boolean;
+  clearOpenRouterApiKey?: boolean;
   clearHuggingFaceApiKey?: boolean;
 }
 

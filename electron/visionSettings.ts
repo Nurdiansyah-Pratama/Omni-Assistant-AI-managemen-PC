@@ -20,6 +20,8 @@ export type VisionProvider =
   | "openai"
   | "gemini"
   | "anthropic"
+  | "groq"
+  | "openrouter"
   | "huggingface"
   | "ollama"
   | "auto";
@@ -29,6 +31,8 @@ export interface VisionSettings {
   openaiModel: string;
   geminiModel: string;
   anthropicModel: string;
+  groqModel: string;
+  openRouterModel: string;
   huggingFaceModel: string;
   ollamaModel: string;
   ollamaBaseUrl: string;
@@ -38,6 +42,8 @@ export interface VisionSettings {
   openaiApiKey?: string;
   geminiApiKey?: string;
   anthropicApiKey?: string;
+  groqApiKey?: string;
+  openRouterApiKey?: string;
   huggingFaceApiKey?: string;
 }
 
@@ -46,6 +52,8 @@ interface StoredVisionSettings {
   openaiModel: string;
   geminiModel: string;
   anthropicModel: string;
+  groqModel: string;
+  openRouterModel: string;
   huggingFaceModel: string;
   ollamaModel: string;
   ollamaBaseUrl: string;
@@ -55,6 +63,8 @@ interface StoredVisionSettings {
   encryptedOpenaiApiKey?: string;
   encryptedGeminiApiKey?: string;
   encryptedAnthropicApiKey?: string;
+  encryptedGroqApiKey?: string;
+  encryptedOpenRouterApiKey?: string;
   encryptedHuggingFaceApiKey?: string;
   providerStatus?: Record<AiProvider, ProviderConnectionStatus>;
 }
@@ -64,6 +74,8 @@ export interface PublicVisionSettings {
   openaiModel: string;
   geminiModel: string;
   anthropicModel: string;
+  groqModel: string;
+  openRouterModel: string;
   huggingFaceModel: string;
   ollamaModel: string;
   ollamaBaseUrl: string;
@@ -73,10 +85,14 @@ export interface PublicVisionSettings {
   hasOpenaiApiKey: boolean;
   hasGeminiApiKey: boolean;
   hasAnthropicApiKey: boolean;
+  hasGroqApiKey: boolean;
+  hasOpenRouterApiKey: boolean;
   hasHuggingFaceApiKey: boolean;
   maskedOpenaiApiKey: string;
   maskedGeminiApiKey: string;
   maskedAnthropicApiKey: string;
+  maskedGroqApiKey: string;
+  maskedOpenRouterApiKey: string;
   maskedHuggingFaceApiKey: string;
   providerStatus: Record<AiProvider, ProviderConnectionStatus>;
 }
@@ -106,7 +122,9 @@ const defaults: StoredVisionSettings = {
   openaiModel: "gpt-4.1-mini",
   geminiModel: "gemini-2.5-flash",
   anthropicModel: "claude-sonnet-4-5",
-  huggingFaceModel: "Qwen/Qwen2.5-7B-Instruct",
+  groqModel: "llama-3.3-70b-versatile",
+  openRouterModel: "openrouter/free",
+  huggingFaceModel: "meta-llama/Llama-3.1-8B-Instruct",
   ollamaModel: "qwen3:4b",
   ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
   ollamaEnabled: true,
@@ -116,6 +134,8 @@ const defaults: StoredVisionSettings = {
     openai: { ...offlineStatus },
     gemini: { ...offlineStatus },
     anthropic: { ...offlineStatus },
+    groq: { ...offlineStatus },
+    openrouter: { ...offlineStatus },
     huggingface: { ...offlineStatus },
     ollama: {
       status: "offline",
@@ -134,6 +154,8 @@ function isVisionProvider(value: unknown): value is VisionProvider {
     value === "openai" ||
     value === "gemini" ||
     value === "anthropic" ||
+    value === "groq" ||
+    value === "openrouter" ||
     value === "huggingface" ||
     value === "ollama" ||
     value === "auto"
@@ -147,6 +169,8 @@ function normalizeProviderStatus(
     openai: input?.openai ?? defaults.providerStatus!.openai,
     gemini: input?.gemini ?? defaults.providerStatus!.gemini,
     anthropic: input?.anthropic ?? defaults.providerStatus!.anthropic,
+    groq: input?.groq ?? defaults.providerStatus!.groq,
+    openrouter: input?.openrouter ?? defaults.providerStatus!.openrouter,
     huggingface: input?.huggingface ?? defaults.providerStatus!.huggingface,
     ollama: input?.ollama ?? defaults.providerStatus!.ollama,
   };
@@ -167,6 +191,8 @@ function readStoredSettings(): StoredVisionSettings {
       anthropicModel: migrateLegacyModel(
         parsed.anthropicModel || defaults.anthropicModel,
       ),
+      groqModel: parsed.groqModel || defaults.groqModel,
+      openRouterModel: parsed.openRouterModel || defaults.openRouterModel,
       huggingFaceModel: parsed.huggingFaceModel || defaults.huggingFaceModel,
       ollamaModel: parsed.ollamaModel || defaults.ollamaModel,
       ollamaBaseUrl: parsed.ollamaBaseUrl || defaults.ollamaBaseUrl,
@@ -237,6 +263,14 @@ export function getVisionSettings(): VisionSettings {
       !hasStoredFile && process.env.ANTHROPIC_MODEL?.trim()
         ? process.env.ANTHROPIC_MODEL.trim()
         : stored.anthropicModel,
+    groqModel:
+      !hasStoredFile && process.env.GROQ_MODEL?.trim()
+        ? process.env.GROQ_MODEL.trim()
+        : stored.groqModel,
+    openRouterModel:
+      !hasStoredFile && process.env.OPENROUTER_MODEL?.trim()
+        ? process.env.OPENROUTER_MODEL.trim()
+        : stored.openRouterModel,
     huggingFaceModel:
       !hasStoredFile && process.env.HF_MODEL?.trim()
         ? process.env.HF_MODEL.trim()
@@ -262,6 +296,12 @@ export function getVisionSettings(): VisionSettings {
     anthropicApiKey:
       process.env.ANTHROPIC_API_KEY?.trim() ||
       decryptSecret(stored.encryptedAnthropicApiKey),
+    groqApiKey:
+      process.env.GROQ_API_KEY?.trim() ||
+      decryptSecret(stored.encryptedGroqApiKey),
+    openRouterApiKey:
+      process.env.OPENROUTER_API_KEY?.trim() ||
+      decryptSecret(stored.encryptedOpenRouterApiKey),
     huggingFaceApiKey:
       process.env.HF_API_KEY?.trim() ||
       process.env.HUGGINGFACE_API_KEY?.trim() ||
@@ -278,6 +318,8 @@ export function getPublicVisionSettings(): PublicVisionSettings {
     openaiModel: settings.openaiModel,
     geminiModel: settings.geminiModel,
     anthropicModel: settings.anthropicModel,
+    groqModel: settings.groqModel,
+    openRouterModel: settings.openRouterModel,
     huggingFaceModel: settings.huggingFaceModel,
     ollamaModel: settings.ollamaModel,
     ollamaBaseUrl: settings.ollamaBaseUrl,
@@ -287,10 +329,14 @@ export function getPublicVisionSettings(): PublicVisionSettings {
     hasOpenaiApiKey: Boolean(settings.openaiApiKey),
     hasGeminiApiKey: Boolean(settings.geminiApiKey),
     hasAnthropicApiKey: Boolean(settings.anthropicApiKey),
+    hasGroqApiKey: Boolean(settings.groqApiKey),
+    hasOpenRouterApiKey: Boolean(settings.openRouterApiKey),
     hasHuggingFaceApiKey: Boolean(settings.huggingFaceApiKey),
     maskedOpenaiApiKey: maskSecret("openai", settings.openaiApiKey),
     maskedGeminiApiKey: maskSecret("gemini", settings.geminiApiKey),
     maskedAnthropicApiKey: maskSecret("anthropic", settings.anthropicApiKey),
+    maskedGroqApiKey: maskSecret("groq", settings.groqApiKey),
+    maskedOpenRouterApiKey: maskSecret("openrouter", settings.openRouterApiKey),
     maskedHuggingFaceApiKey: maskSecret(
       "huggingface",
       settings.huggingFaceApiKey,
@@ -304,6 +350,8 @@ export function saveVisionSettings(input: {
   openaiModel: string;
   geminiModel: string;
   anthropicModel?: string;
+  groqModel?: string;
+  openRouterModel?: string;
   huggingFaceModel?: string;
   ollamaModel?: string;
   ollamaBaseUrl?: string;
@@ -313,10 +361,14 @@ export function saveVisionSettings(input: {
   openaiApiKey?: string;
   geminiApiKey?: string;
   anthropicApiKey?: string;
+  groqApiKey?: string;
+  openRouterApiKey?: string;
   huggingFaceApiKey?: string;
   clearOpenaiApiKey?: boolean;
   clearGeminiApiKey?: boolean;
   clearAnthropicApiKey?: boolean;
+  clearGroqApiKey?: boolean;
+  clearOpenRouterApiKey?: boolean;
   clearHuggingFaceApiKey?: boolean;
 }) {
   const current = readStoredSettings();
@@ -326,6 +378,11 @@ export function saveVisionSettings(input: {
     geminiModel: input.geminiModel.trim() || defaults.geminiModel,
     anthropicModel:
       input.anthropicModel?.trim() || current.anthropicModel || defaults.anthropicModel,
+    groqModel: input.groqModel?.trim() || current.groqModel || defaults.groqModel,
+    openRouterModel:
+      input.openRouterModel?.trim() ||
+      current.openRouterModel ||
+      defaults.openRouterModel,
     huggingFaceModel:
       input.huggingFaceModel?.trim() || defaults.huggingFaceModel,
     ollamaModel:
@@ -347,6 +404,8 @@ export function saveVisionSettings(input: {
     encryptedOpenaiApiKey: current.encryptedOpenaiApiKey,
     encryptedGeminiApiKey: current.encryptedGeminiApiKey,
     encryptedAnthropicApiKey: current.encryptedAnthropicApiKey,
+    encryptedGroqApiKey: current.encryptedGroqApiKey,
+    encryptedOpenRouterApiKey: current.encryptedOpenRouterApiKey,
     encryptedHuggingFaceApiKey: current.encryptedHuggingFaceApiKey,
     providerStatus: normalizeProviderStatus(current.providerStatus),
   };
@@ -354,6 +413,8 @@ export function saveVisionSettings(input: {
   if (input.clearOpenaiApiKey) delete next.encryptedOpenaiApiKey;
   if (input.clearGeminiApiKey) delete next.encryptedGeminiApiKey;
   if (input.clearAnthropicApiKey) delete next.encryptedAnthropicApiKey;
+  if (input.clearGroqApiKey) delete next.encryptedGroqApiKey;
+  if (input.clearOpenRouterApiKey) delete next.encryptedOpenRouterApiKey;
   if (input.clearHuggingFaceApiKey) delete next.encryptedHuggingFaceApiKey;
   if (input.openaiApiKey?.trim()) {
     next.encryptedOpenaiApiKey = encryptSecret(input.openaiApiKey.trim());
@@ -367,6 +428,14 @@ export function saveVisionSettings(input: {
     next.encryptedAnthropicApiKey = encryptSecret(input.anthropicApiKey.trim());
     clearProviderCooldown("anthropic");
   }
+  if (input.groqApiKey?.trim()) {
+    next.encryptedGroqApiKey = encryptSecret(input.groqApiKey.trim());
+    clearProviderCooldown("groq");
+  }
+  if (input.openRouterApiKey?.trim()) {
+    next.encryptedOpenRouterApiKey = encryptSecret(input.openRouterApiKey.trim());
+    clearProviderCooldown("openrouter");
+  }
   if (input.huggingFaceApiKey?.trim()) {
     next.encryptedHuggingFaceApiKey = encryptSecret(
       input.huggingFaceApiKey.trim(),
@@ -376,6 +445,8 @@ export function saveVisionSettings(input: {
   if (next.openaiModel !== current.openaiModel) clearProviderCooldown("openai");
   if (next.geminiModel !== current.geminiModel) clearProviderCooldown("gemini");
   if (next.anthropicModel !== current.anthropicModel) clearProviderCooldown("anthropic");
+  if (next.groqModel !== current.groqModel) clearProviderCooldown("groq");
+  if (next.openRouterModel !== current.openRouterModel) clearProviderCooldown("openrouter");
   if (next.huggingFaceModel !== current.huggingFaceModel) clearProviderCooldown("huggingface");
   if (next.ollamaEnabled || next.ollamaModel !== current.ollamaModel) {
     clearProviderCooldown("ollama");
@@ -407,6 +478,8 @@ export function updateProviderRuntimeState(
       if (provider === "openai") next.openaiModel = m;
       else if (provider === "gemini") next.geminiModel = m;
       else if (provider === "anthropic") next.anthropicModel = m;
+      else if (provider === "groq") next.groqModel = m;
+      else if (provider === "openrouter") next.openRouterModel = m;
       else if (provider === "huggingface") next.huggingFaceModel = m;
       else if (provider === "ollama") next.ollamaModel = m;
     }
@@ -437,6 +510,8 @@ export function removeProviderApiKey(provider: AiProvider) {
   if (provider === "openai") delete next.encryptedOpenaiApiKey;
   if (provider === "gemini") delete next.encryptedGeminiApiKey;
   if (provider === "anthropic") delete next.encryptedAnthropicApiKey;
+  if (provider === "groq") delete next.encryptedGroqApiKey;
+  if (provider === "openrouter") delete next.encryptedOpenRouterApiKey;
   if (provider === "huggingface") delete next.encryptedHuggingFaceApiKey;
   if (provider === "ollama") next.ollamaEnabled = false;
 

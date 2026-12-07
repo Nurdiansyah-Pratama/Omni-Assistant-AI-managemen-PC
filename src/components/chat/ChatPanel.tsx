@@ -316,6 +316,8 @@ function getVisionStatusText(settings: VisionSettings) {
     return settings.hasOpenaiApiKey ||
       settings.hasGeminiApiKey ||
       settings.hasAnthropicApiKey ||
+      settings.hasGroqApiKey ||
+      settings.hasOpenRouterApiKey ||
       settings.hasHuggingFaceApiKey ||
       settings.ollamaEnabled
       ? settings.ollamaEnabled
@@ -342,9 +344,13 @@ function getVisionStatusText(settings: VisionSettings) {
         ? settings.hasGeminiApiKey
         : provider === "anthropic"
           ? settings.hasAnthropicApiKey
-          : provider === "ollama"
-            ? true
-            : settings.hasHuggingFaceApiKey;
+          : provider === "groq"
+            ? settings.hasGroqApiKey
+            : provider === "openrouter"
+              ? settings.hasOpenRouterApiKey
+              : provider === "ollama"
+                ? true
+                : settings.hasHuggingFaceApiKey;
 
   return hasKey
     ? `${formatProvider(provider)} siap - Test API disarankan`
@@ -355,6 +361,8 @@ function formatProvider(provider: AiProvider) {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
   if (provider === "anthropic") return "Claude";
+  if (provider === "groq") return "Groq";
+  if (provider === "openrouter") return "OpenRouter";
   if (provider === "ollama") return "Ollama Lokal";
   return "HuggingFace";
 }

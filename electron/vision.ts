@@ -334,7 +334,13 @@ export async function analyzeScreenshot(input: {
 }
 
 function getVisionCandidates(settings: VisionSettings): VisionCapableProvider[] {
-  if (settings.provider === "huggingface") return [];
+  if (
+    settings.provider === "huggingface" ||
+    settings.provider === "groq" ||
+    settings.provider === "openrouter"
+  ) {
+    return [];
+  }
 
   const available: VisionCapableProvider[] = [
     ...(settings.openaiApiKey ? ["openai" as const] : []),

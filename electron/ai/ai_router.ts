@@ -6,6 +6,7 @@ import {
   type VisionProvider,
 } from "../visionSettings";
 import {
+  isRecoverableModelError,
   PROVIDER_FALLBACK_MODELS,
   ProviderError,
   type AiProvider,
@@ -27,6 +28,11 @@ import {
   requestAnthropicProvider,
   testAnthropicProvider,
 } from "./anthropic_provider";
+import { requestGroqProvider, testGroqProvider } from "./groq_provider";
+import {
+  requestOpenRouterProvider,
+  testOpenRouterProvider,
+} from "./openrouter_provider";
 import {
   requestHuggingFaceProvider,
   testHuggingFaceProvider,
@@ -95,6 +101,8 @@ export function clearProviderCooldown(provider?: AiProvider) {
     delete providerCooldowns.openai;
     delete providerCooldowns.gemini;
     delete providerCooldowns.anthropic;
+    delete providerCooldowns.groq;
+    delete providerCooldowns.openrouter;
     delete providerCooldowns.huggingface;
     delete providerCooldowns.ollama;
     return;
@@ -197,6 +205,8 @@ function providerIsConfigured(
   if (provider === "openai") return Boolean(settings.openaiApiKey);
   if (provider === "gemini") return Boolean(settings.geminiApiKey);
   if (provider === "anthropic") return Boolean(settings.anthropicApiKey);
+  if (provider === "groq") return Boolean(settings.groqApiKey);
+  if (provider === "openrouter") return Boolean(settings.openRouterApiKey);
   if (provider === "huggingface") return Boolean(settings.huggingFaceApiKey);
   if (provider === "ollama") {
     return settings.ollamaEnabled || settings.provider === "ollama";
@@ -208,6 +218,8 @@ function providerModel(provider: AiProvider, settings = getVisionSettings()) {
   if (provider === "openai") return settings.openaiModel;
   if (provider === "gemini") return settings.geminiModel;
   if (provider === "anthropic") return settings.anthropicModel;
+  if (provider === "groq") return settings.groqModel;
+  if (provider === "openrouter") return settings.openRouterModel;
   if (provider === "ollama") return settings.ollamaModel;
   return settings.huggingFaceModel;
 }
@@ -216,6 +228,8 @@ function providerKey(provider: AiProvider, settings = getVisionSettings()) {
   if (provider === "openai") return settings.openaiApiKey ?? "";
   if (provider === "gemini") return settings.geminiApiKey ?? "";
   if (provider === "anthropic") return settings.anthropicApiKey ?? "";
+  if (provider === "groq") return settings.groqApiKey ?? "";
+  if (provider === "openrouter") return settings.openRouterApiKey ?? "";
   if (provider === "huggingface") return settings.huggingFaceApiKey ?? "";
   return "ollama-local";
 }
@@ -231,12 +245,36 @@ function providerOrder(input: {
     return ["gemini", "openai", "anthropic", "ollama"];
   }
   if (input.mode === "coding") {
-    return ["anthropic", "openai", "gemini", "huggingface", "ollama"];
+    return [
+      "anthropic",
+      "openai",
+      "gemini",
+      "groq",
+      "openrouter",
+      "huggingface",
+      "ollama",
+    ];
   }
   if (input.mode === "design") {
-    return ["gemini", "anthropic", "openai", "huggingface", "ollama"];
+    return [
+      "gemini",
+      "anthropic",
+      "openai",
+      "openrouter",
+      "groq",
+      "huggingface",
+      "ollama",
+    ];
   }
-  return ["gemini", "openai", "anthropic", "huggingface", "ollama"];
+  return [
+    "gemini",
+    "groq",
+    "openrouter",
+    "openai",
+    "anthropic",
+    "huggingface",
+    "ollama",
+  ];
 }
 
 async function runProviderWithModelRecovery(
@@ -248,7 +286,7 @@ async function runProviderWithModelRecovery(
     return await runProvider(provider, input, onDelta);
   } catch (error) {
     const mapped = mapError(error, false);
-    if (mapped.status !== "model_not_available" || provider === "ollama") {
+    if (!isRecoverableModelError(mapped) || provider === "ollama") {
       throw error;
     }
 
@@ -259,12 +297,13 @@ async function runProviderWithModelRecovery(
             signal: input.signal,
           })
         : [];
+    // Prefer curated stable fallbacks first (e.g. gemini-2.5-flash-lite when gemini-2.5-flash hits 503 high demand!)
     const fallbackList = Array.from(
-      new Set([...discovered, ...PROVIDER_FALLBACK_MODELS[provider]]),
+      new Set([...PROVIDER_FALLBACK_MODELS[provider], ...discovered]),
     ).filter((m) => m.toLowerCase() !== input.model.toLowerCase());
 
     let lastErr: unknown = error;
-    for (const candidateModel of fallbackList.slice(0, 2)) {
+    for (const candidateModel of fallbackList.slice(0, 3)) {
       try {
         const res = await runProvider(
           provider,
@@ -276,7 +315,7 @@ async function runProviderWithModelRecovery(
       } catch (retryErr) {
         lastErr = retryErr;
         const retryMapped = mapError(retryErr, false);
-        if (retryMapped.status !== "model_not_available") {
+        if (!isRecoverableModelError(retryMapped)) {
           throw retryErr;
         }
       }
@@ -307,6 +346,8 @@ async function runProvider(
   if (provider === "openai") return requestOpenAIProvider(input, onDelta);
   if (provider === "gemini") return requestGeminiProvider(input, onDelta);
   if (provider === "anthropic") return requestAnthropicProvider(input, onDelta);
+  if (provider === "groq") return requestGroqProvider(input, onDelta);
+  if (provider === "openrouter") return requestOpenRouterProvider(input, onDelta);
   if (provider === "ollama") return requestOllamaProvider(input, onDelta);
   return requestHuggingFaceProvider(input, onDelta);
 }
@@ -896,6 +937,20 @@ export async function testProvider(
         signal: controller.signal,
       });
     }
+    if (provider === "groq") {
+      return testGroqProvider({
+        apiKey,
+        model: testModel,
+        signal: controller.signal,
+      });
+    }
+    if (provider === "openrouter") {
+      return testOpenRouterProvider({
+        apiKey,
+        model: testModel,
+        signal: controller.signal,
+      });
+    }
     if (provider === "ollama") {
       return testOllamaProvider({
         baseUrl: settings.ollamaBaseUrl,
@@ -917,17 +972,18 @@ export async function testProvider(
       if (res?.model) resolvedModel = res.model;
     } catch (firstErr) {
       const firstMapped = mapError(firstErr);
-      if (firstMapped.status !== "model_not_available" || provider === "ollama") {
+      if (!isRecoverableModelError(firstMapped) || provider === "ollama") {
         throw firstErr;
       }
 
-      // Auto-discover & retry with working production models so valid API keys become Connected immediately!
+      // Auto-discover & retry with working production models so valid API keys become Connected
+      // even when the primary model is unavailable OR experiencing temporary 503 high demand!
       const discovered =
         provider === "gemini"
           ? await discoverGeminiModels({ apiKey, signal: controller.signal })
           : [];
       const candidatesToTry = Array.from(
-        new Set([...discovered, ...PROVIDER_FALLBACK_MODELS[provider]]),
+        new Set([...PROVIDER_FALLBACK_MODELS[provider], ...discovered]),
       ).filter((m) => m.toLowerCase() !== model.toLowerCase());
 
       let recovered = false;
@@ -941,7 +997,7 @@ export async function testProvider(
         } catch (err) {
           retryErr = err;
           const mappedRetry = mapError(err);
-          if (mappedRetry.status !== "model_not_available") {
+          if (!isRecoverableModelError(mappedRetry)) {
             throw err;
           }
         }

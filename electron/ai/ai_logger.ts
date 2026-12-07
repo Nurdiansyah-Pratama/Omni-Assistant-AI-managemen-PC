@@ -21,6 +21,8 @@ export function logAiEvent(
   delete safeMetadata.openaiApiKey;
   delete safeMetadata.geminiApiKey;
   delete safeMetadata.anthropicApiKey;
+  delete safeMetadata.groqApiKey;
+  delete safeMetadata.openRouterApiKey;
   delete safeMetadata.huggingFaceApiKey;
 
   console.info("[omni-ai]", {
@@ -34,6 +36,8 @@ export function providerLabel(provider: AiProvider | "auto") {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
   if (provider === "anthropic") return "Claude";
+  if (provider === "groq") return "Groq";
+  if (provider === "openrouter") return "OpenRouter";
   if (provider === "huggingface") return "HuggingFace";
   if (provider === "ollama") return "Ollama Lokal";
   return "Auto";

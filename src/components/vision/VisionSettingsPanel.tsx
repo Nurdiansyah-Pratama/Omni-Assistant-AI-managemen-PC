@@ -18,11 +18,13 @@ interface VisionSettingsPanelProps {
 
 const providerOptions: Array<{ id: VisionProvider; label: string }> = [
   { id: "auto", label: "Auto" },
-  { id: "openai", label: "OpenAI" },
   { id: "gemini", label: "Gemini" },
+  { id: "groq", label: "Groq" },
+  { id: "openrouter", label: "OpenRouter" },
+  { id: "openai", label: "OpenAI" },
   { id: "anthropic", label: "Claude" },
-  { id: "ollama", label: "Ollama" },
   { id: "huggingface", label: "HF" },
+  { id: "ollama", label: "Ollama" },
 ];
 
 const cloudProviderRows: Array<{
@@ -33,18 +35,40 @@ const cloudProviderRows: Array<{
   presets: string[];
 }> = [
   {
+    id: "gemini",
+    label: "Google Gemini (Gratis · Chat + Vision)",
+    keyPlaceholder: "AIza...",
+    modelLabel: "Model Gemini",
+    presets: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+  },
+  {
+    id: "groq",
+    label: "Groq (Gratis Cepat · Tanpa Kartu Kredit)",
+    keyPlaceholder: "gsk_...",
+    modelLabel: "Model Groq",
+    presets: [
+      "llama-3.3-70b-versatile",
+      "llama-3.1-8b-instant",
+      "qwen/qwen3-32b",
+    ],
+  },
+  {
+    id: "openrouter",
+    label: "OpenRouter (Model :free · Tanpa Kartu Kredit)",
+    keyPlaceholder: "sk-or-...",
+    modelLabel: "Model OpenRouter",
+    presets: [
+      "openrouter/free",
+      "meta-llama/llama-3.3-70b-instruct:free",
+      "google/gemma-3-27b-it:free",
+    ],
+  },
+  {
     id: "openai",
     label: "OpenAI (Chat + Vision + Voice)",
     keyPlaceholder: "sk-...",
     modelLabel: "Model OpenAI",
     presets: ["gpt-4.1-mini", "gpt-4o-mini", "gpt-5-mini"],
-  },
-  {
-    id: "gemini",
-    label: "Google Gemini (Chat + Vision + Voice)",
-    keyPlaceholder: "AIza...",
-    modelLabel: "Model Gemini",
-    presets: ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
   },
   {
     id: "anthropic",
@@ -55,18 +79,18 @@ const cloudProviderRows: Array<{
   },
   {
     id: "huggingface",
-    label: "HuggingFace (Text Chat)",
+    label: "HuggingFace (Router Gratis)",
     keyPlaceholder: "hf_...",
     modelLabel: "Model HuggingFace",
     presets: [
-      "Qwen/Qwen2.5-7B-Instruct",
       "meta-llama/Llama-3.1-8B-Instruct",
+      "Qwen/Qwen2.5-72B-Instruct",
       "Qwen/Qwen2.5-Coder-7B-Instruct",
     ],
   },
 ];
 
-const ollamaPresets = ["qwen3:4b", "qwen3:8b", "llama3.2", "gemma3:4b"];
+const ollamaPresets = ["qwen2.5:3b", "qwen3:4b", "llama3.2", "gemma3:4b"];
 
 export function VisionSettingsPanel({
   settings,
@@ -79,6 +103,8 @@ export function VisionSettingsPanel({
   const [openaiModel, setOpenaiModel] = useState(settings.openaiModel);
   const [geminiModel, setGeminiModel] = useState(settings.geminiModel);
   const [anthropicModel, setAnthropicModel] = useState(settings.anthropicModel);
+  const [groqModel, setGroqModel] = useState(settings.groqModel);
+  const [openRouterModel, setOpenRouterModel] = useState(settings.openRouterModel);
   const [huggingFaceModel, setHuggingFaceModel] = useState(
     settings.huggingFaceModel,
   );
@@ -94,6 +120,8 @@ export function VisionSettingsPanel({
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [geminiApiKey, setGeminiApiKey] = useState("");
   const [anthropicApiKey, setAnthropicApiKey] = useState("");
+  const [groqApiKey, setGroqApiKey] = useState("");
+  const [openRouterApiKey, setOpenRouterApiKey] = useState("");
   const [huggingFaceApiKey, setHuggingFaceApiKey] = useState("");
   const [isBusy, setIsBusy] = useState<AiProvider | "save" | null>(null);
   const [status, setStatus] = useState("");
@@ -144,6 +172,8 @@ export function VisionSettingsPanel({
     setOpenaiModel(settings.openaiModel);
     setGeminiModel(settings.geminiModel);
     setAnthropicModel(settings.anthropicModel);
+    setGroqModel(settings.groqModel);
+    setOpenRouterModel(settings.openRouterModel);
     setHuggingFaceModel(settings.huggingFaceModel);
     setOllamaModel(settings.ollamaModel);
     setOllamaBaseUrl(settings.ollamaBaseUrl);
@@ -157,6 +187,8 @@ export function VisionSettingsPanel({
     openaiModel,
     geminiModel,
     anthropicModel,
+    groqModel,
+    openRouterModel,
     huggingFaceModel,
     ollamaModel,
     ollamaBaseUrl,
@@ -166,6 +198,8 @@ export function VisionSettingsPanel({
     openaiApiKey,
     geminiApiKey,
     anthropicApiKey,
+    groqApiKey,
+    openRouterApiKey,
     huggingFaceApiKey,
     ...override,
   });
@@ -175,6 +209,8 @@ export function VisionSettingsPanel({
     setOpenaiApiKey("");
     setGeminiApiKey("");
     setAnthropicApiKey("");
+    setGroqApiKey("");
+    setOpenRouterApiKey("");
     setHuggingFaceApiKey("");
     return next;
   };
@@ -186,6 +222,8 @@ export function VisionSettingsPanel({
     if (openaiApiKey.trim()) newlyEntered.push("openai");
     if (geminiApiKey.trim()) newlyEntered.push("gemini");
     if (anthropicApiKey.trim()) newlyEntered.push("anthropic");
+    if (groqApiKey.trim()) newlyEntered.push("groq");
+    if (openRouterApiKey.trim()) newlyEntered.push("openrouter");
     if (huggingFaceApiKey.trim()) newlyEntered.push("huggingface");
     if (ollamaEnabled && settings.providerStatus.ollama?.status !== "connected") {
       newlyEntered.push("ollama");
@@ -230,7 +268,11 @@ export function VisionSettingsPanel({
               ? saved.hasGeminiApiKey
               : target === "anthropic"
                 ? saved.hasAnthropicApiKey
-                : saved.hasHuggingFaceApiKey;
+                : target === "groq"
+                  ? saved.hasGroqApiKey
+                  : target === "openrouter"
+                    ? saved.hasOpenRouterApiKey
+                    : saved.hasHuggingFaceApiKey;
 
       if (hasCredential) {
         const result = await onTestProvider(target);
@@ -260,6 +302,8 @@ export function VisionSettingsPanel({
       if (target === "openai") setOpenaiApiKey("");
       if (target === "gemini") setGeminiApiKey("");
       if (target === "anthropic") setAnthropicApiKey("");
+      if (target === "groq") setGroqApiKey("");
+      if (target === "openrouter") setOpenRouterApiKey("");
       if (target === "huggingface") setHuggingFaceApiKey("");
       if (target === "ollama") setOllamaEnabled(false);
       setStatus(`${formatProvider(target)} direset.`);
@@ -298,7 +342,7 @@ export function VisionSettingsPanel({
             Pengaturan AI, Agent &amp; Vision
           </h2>
           <p className="text-[11px] text-slate-500">
-            Mendukung OpenAI, Gemini, Claude, HuggingFace &amp; Ollama Lokal.
+            Mendukung Gemini, Groq, OpenRouter, OpenAI, Claude, HF &amp; Ollama Lokal.
           </p>
         </div>
         <button
@@ -315,7 +359,7 @@ export function VisionSettingsPanel({
         <p className="mb-1 text-[11px] font-semibold text-slate-700">
           Provider aktif
         </p>
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-4 gap-1.5">
           {providerOptions.map((item) => (
             <button
               key={item.id}
@@ -382,24 +426,32 @@ export function VisionSettingsPanel({
               openaiModel,
               geminiModel,
               anthropicModel,
+              groqModel,
+              openRouterModel,
               huggingFaceModel,
             })}
             apiKeyValue={getApiKeyValue(row.id, {
               openaiApiKey,
               geminiApiKey,
               anthropicApiKey,
+              groqApiKey,
+              openRouterApiKey,
               huggingFaceApiKey,
             })}
             onModelChange={(value) => {
               if (row.id === "openai") setOpenaiModel(value);
               if (row.id === "gemini") setGeminiModel(value);
               if (row.id === "anthropic") setAnthropicModel(value);
+              if (row.id === "groq") setGroqModel(value);
+              if (row.id === "openrouter") setOpenRouterModel(value);
               if (row.id === "huggingface") setHuggingFaceModel(value);
             }}
             onApiKeyChange={(value) => {
               if (row.id === "openai") setOpenaiApiKey(value);
               if (row.id === "gemini") setGeminiApiKey(value);
               if (row.id === "anthropic") setAnthropicApiKey(value);
+              if (row.id === "groq") setGroqApiKey(value);
+              if (row.id === "openrouter") setOpenRouterApiKey(value);
               if (row.id === "huggingface") setHuggingFaceApiKey(value);
             }}
             onSave={() => handleSaveProvider(row.id)}
@@ -588,7 +640,11 @@ function ProviderConfigCard({
         ? settings.hasGeminiApiKey
         : provider === "anthropic"
           ? settings.hasAnthropicApiKey
-          : settings.hasHuggingFaceApiKey;
+          : provider === "groq"
+            ? settings.hasGroqApiKey
+            : provider === "openrouter"
+              ? settings.hasOpenRouterApiKey
+              : settings.hasHuggingFaceApiKey;
   const maskedKey =
     provider === "openai"
       ? settings.maskedOpenaiApiKey
@@ -596,15 +652,22 @@ function ProviderConfigCard({
         ? settings.maskedGeminiApiKey
         : provider === "anthropic"
           ? settings.maskedAnthropicApiKey
-          : settings.maskedHuggingFaceApiKey;
+          : provider === "groq"
+            ? settings.maskedGroqApiKey
+            : provider === "openrouter"
+              ? settings.maskedOpenRouterApiKey
+              : settings.maskedHuggingFaceApiKey;
 
   return (
     <div className="rounded-xl border border-slate-200 bg-white p-3">
       <div className="flex items-start justify-between gap-2">
-        <div>
+        <div className="min-w-0">
           <p className="text-[11px] font-semibold text-slate-800">{label}</p>
-          <p className="text-[10px] text-slate-500">
-            {formatProviderStatus(connection?.status, hasKey)}
+          <p
+            className="truncate text-[10px] text-slate-500"
+            title={connection?.message || undefined}
+          >
+            {formatProviderStatus(connection?.status, hasKey, connection?.message)}
             {connection?.latencyMs ? ` - ${connection.latencyMs} ms` : ""}
           </p>
         </div>
@@ -704,12 +767,16 @@ function getModelValue(
     openaiModel: string;
     geminiModel: string;
     anthropicModel: string;
+    groqModel: string;
+    openRouterModel: string;
     huggingFaceModel: string;
   },
 ) {
   if (provider === "openai") return models.openaiModel;
   if (provider === "gemini") return models.geminiModel;
   if (provider === "anthropic") return models.anthropicModel;
+  if (provider === "groq") return models.groqModel;
+  if (provider === "openrouter") return models.openRouterModel;
   return models.huggingFaceModel;
 }
 
@@ -719,12 +786,16 @@ function getApiKeyValue(
     openaiApiKey: string;
     geminiApiKey: string;
     anthropicApiKey: string;
+    groqApiKey: string;
+    openRouterApiKey: string;
     huggingFaceApiKey: string;
   },
 ) {
   if (provider === "openai") return keys.openaiApiKey;
   if (provider === "gemini") return keys.geminiApiKey;
   if (provider === "anthropic") return keys.anthropicApiKey;
+  if (provider === "groq") return keys.groqApiKey;
+  if (provider === "openrouter") return keys.openRouterApiKey;
   return keys.huggingFaceApiKey;
 }
 
@@ -732,6 +803,8 @@ function formatProvider(provider: AiProvider) {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
   if (provider === "anthropic") return "Claude";
+  if (provider === "groq") return "Groq";
+  if (provider === "openrouter") return "OpenRouter";
   if (provider === "ollama") return "Ollama Lokal";
   return "HuggingFace";
 }
@@ -739,6 +812,7 @@ function formatProvider(provider: AiProvider) {
 function formatProviderStatus(
   status: VisionSettings["providerStatus"][AiProvider]["status"] | undefined,
   hasKey: boolean,
+  detailMessage?: string,
 ) {
   if (!hasKey) return "AI Offline - Provider belum dikonfigurasi";
   if (status === "connected") return "Connected · Siap dipakai";
@@ -747,8 +821,13 @@ function formatProviderStatus(
   if (status === "quota_exceeded")
     return "Limit / kuota habis (Auto → Ollama)";
   if (status === "timeout") return "Timeout (Auto → Ollama)";
-  if (status === "model_not_available") return "Model tidak tersedia";
-  if (status === "request_failed") return "API error (Auto → Ollama)";
+  if (status === "model_not_available") return "Model tidak tersedia (klik Test Ulang)";
+  if (status === "request_failed") {
+    if (detailMessage && /high demand|503|overloaded/i.test(detailMessage)) {
+      return "Server model penuh (503) · klik Test Ulang";
+    }
+    return detailMessage ? detailMessage.slice(0, 72) : "API error (Auto → Ollama)";
+  }
   return "API tersimpan - klik Simpan & Tes untuk konek";
 }
 

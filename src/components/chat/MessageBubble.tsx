@@ -13,6 +13,8 @@ function formatProviderName(provider?: ChatMessage["provider"]) {
   if (provider === "openai") return "OpenAI";
   if (provider === "gemini") return "Gemini";
   if (provider === "anthropic") return "Claude";
+  if (provider === "groq") return "Groq";
+  if (provider === "openrouter") return "OpenRouter";
   if (provider === "huggingface") return "HF";
   if (provider === "ollama") return "Ollama";
   if (provider === "local") return "Omni Lokal";
