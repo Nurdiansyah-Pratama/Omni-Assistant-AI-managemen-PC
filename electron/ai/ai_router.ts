@@ -58,9 +58,33 @@ import {
 
 const CLOUD_FAST_FALLBACK_TIMEOUT_MS = 22_000;
 const CLOUD_SOLO_TIMEOUT_MS = 45_000;
-const OLLAMA_TIMEOUT_MS = 120_000;
+const OLLAMA_TIMEOUT_MS = 300_000;
 const TEST_TIMEOUT_MS = 22_000;
 const MAX_TOOL_STEPS = 2;
+
+/**
+ * On CPU-bound local Ollama models (e.g. qwen3:4b thinking), injecting tool definitions
+ * on pure conceptual/tips Q&A makes the model spend hundreds of extra thinking tokens
+ * debating tool calls. Only attach tools for Ollama when the prompt actually asks to
+ * inspect or change PC state/settings/tasks/memory/clipboard/screen.
+ */
+function shouldAttachToolsForLocalOllama(userText: string): boolean {
+  const t = userText.trim().toLowerCase();
+  if (!t) return false;
+  if (
+    /^(tips|sebutkan|jelaskan|apa\s+itu|apa\s+bedanya|mengapa|kenapa|bagaimana\s+cara\s+(?:merawat|menjaga|membersihkan))\b/.test(
+      t,
+    ) &&
+    !/\b(cek|periksa|lihat|ubah|ganti|atur|pindah|set|aktifkan|matikan|bersihkan\s+ram|ringankan|tutup|uninstall|jadwal|ingatkan|clipboard|layar|screenshot|catat|ingat)\b/.test(
+      t,
+    )
+  ) {
+    return false;
+  }
+  return /\b(cek|periksa|status|kondisi|suhu|ram|cpu|gpu|kipas|fan|baterai|batre|ssd|ubah|ganti|atur|pindah|set|aktifkan|matikan|otomatis|auto|profil|jadwal|ingatkan|alarm|timer|task\s*manager|proses|startup|pc\s*manager|aplikasi|uninstall|temp|sampah|clipboard|layar|screenshot|ingat|catatan|rawat|kesehatan|skor)\b/.test(
+    t,
+  );
+}
 
 const providerCooldowns: Partial<
   Record<AiProvider, { until: number; status: ProviderStatusCode; reason: string }>
@@ -557,7 +581,8 @@ export async function requestAiChat(
       ...cloudHealthyConnected,
       ...cloudHealthyOther,
       ...(includeOllama ? (["ollama"] as AiProvider[]) : []),
-      ...cloudCooledDown,
+      // Only retry cooled-down/invalid cloud providers when Ollama offline safety net isn't available
+      ...(!includeOllama ? cloudCooledDown : []),
     ];
   }
 
@@ -660,13 +685,23 @@ export async function requestAiChat(
 
     try {
       logAiEvent("provider_selected", { provider, model });
+      if (provider === "ollama") {
+        options?.onEvent?.({
+          type: "status",
+          status: `Ollama Lokal (${model}) sedang memproses...`,
+        });
+      }
 
       const conversation = [...messages];
       const executedTools: ExecutedToolAction[] = [];
       let finalResult: ChatProviderResult | null = null;
 
+      const localToolsRelevant =
+        provider !== "ollama" || shouldAttachToolsForLocalOllama(latestUserText);
+
       for (let step = 0; step <= MAX_TOOL_STEPS; step++) {
-        const allowToolThisTurn = toolsAllowed && step < MAX_TOOL_STEPS;
+        const allowToolThisTurn =
+          toolsAllowed && localToolsRelevant && step < MAX_TOOL_STEPS;
         const streamer = createToolSafeStreamer(
           allowToolThisTurn,
           options?.onEvent,
@@ -684,6 +719,8 @@ export async function requestAiChat(
             liveContextSummary,
             memoryNotes,
             enableTools: allowToolThisTurn,
+            onStatus: (statusText) =>
+              options?.onEvent?.({ type: "status", status: statusText }),
             signal: controller.signal,
           },
           streamer.onDelta,

@@ -92,7 +92,13 @@ function pickRecommendedModel(models: string[]): string | null {
   if (models.length === 0) return null;
   // Prefer true offline local models over ":cloud" proxy tags
   const localOnly = models.filter((m) => !m.toLowerCase().endsWith(":cloud"));
-  if (localOnly.length > 0) return localOnly[0];
+  if (localOnly.length > 0) {
+    // Prefer fast non-thinking models on CPU laptops when available
+    const fastLocal = localOnly.find(
+      (m) => !/qwen3|deepseek-r1|qwq/i.test(m),
+    );
+    return fastLocal ?? localOnly[0];
+  }
   return models[0];
 }
 
@@ -211,7 +217,7 @@ export async function requestOllamaProvider(
 ): Promise<ChatProviderResult> {
   const startedAt = Date.now();
   const baseUrl = normalizeBaseUrl(input.baseUrl);
-  const stream = Boolean(onDelta);
+  const useStream = true;
 
   // Auto-start local Ollama server if installed on localhost and currently asleep
   let liveModels = await fetchLiveOllamaTags(baseUrl, 1200);
@@ -239,6 +245,8 @@ export async function requestOllamaProvider(
       enableTools: input.enableTools,
     });
 
+  const isThinkingModel = /qwen3|deepseek-r1|qwq/i.test(effectiveModel);
+
   let response: Response;
   try {
     response = await fetch(`${baseUrl}/api/chat`, {
@@ -248,14 +256,16 @@ export async function requestOllamaProvider(
       },
       body: JSON.stringify({
         model: effectiveModel,
-        stream,
+        stream: useStream,
+        keep_alive: "10m",
         messages: [
           { role: "system", content: systemPrompt },
           ...input.messages,
         ],
         options: {
-          temperature: 0.3,
-          num_predict: 2048,
+          temperature: 0.25,
+          num_ctx: 4096,
+          num_predict: isThinkingModel ? 2048 : 768,
         },
       }),
       signal: input.signal,
@@ -279,11 +289,16 @@ export async function requestOllamaProvider(
     );
   }
 
-  if (stream && response.body && onDelta) {
+  const stripInlineThink = (raw: string) =>
+    raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+
+  if (useStream && response.body) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     let fullText = "";
+    let inInlineThink = false;
+    let notifiedThinking = false;
 
     while (true) {
       const { value, done } = await reader.read();
@@ -298,13 +313,31 @@ export async function requestOllamaProvider(
         if (!line) continue;
         try {
           const parsed = JSON.parse(line) as {
-            message?: { content?: string };
+            message?: { content?: string; thinking?: string };
             done?: boolean;
           };
+          if (
+            !notifiedThinking &&
+            typeof parsed.message?.thinking === "string" &&
+            parsed.message.thinking.length > 0
+          ) {
+            notifiedThinking = true;
+            input.onStatus?.(
+              `Ollama (${effectiveModel}) sedang berpikir (CPU lokal)...`,
+            );
+          }
           const delta = parsed.message?.content;
           if (typeof delta === "string" && delta) {
             fullText += delta;
-            onDelta(delta);
+            // Suppress any inline <think>...</think> blocks from leaking into streamed chat
+            if (delta.includes("<think>")) inInlineThink = true;
+            if (!inInlineThink) {
+              onDelta?.(delta);
+            } else if (delta.includes("</think>")) {
+              inInlineThink = false;
+              const after = delta.split("</think>").slice(1).join("</think>");
+              if (after) onDelta?.(after);
+            }
           }
         } catch {
           // Ignore incomplete NDJSON line
@@ -312,11 +345,13 @@ export async function requestOllamaProvider(
       }
     }
 
-    const trimmed = fullText.trim();
+    const trimmed = stripInlineThink(fullText);
     if (!trimmed) {
       throw new ProviderError(
         "request_failed",
-        "Ollama tidak mengembalikan jawaban teks.",
+        isThinkingModel
+          ? `Ollama (${effectiveModel}) kehabisan batas token saat berpikir. Gunakan pertanyaan lebih singkat atau pasang model non-thinking yang jauh lebih cepat di CPU seperti 'qwen2.5:3b' (ollama pull qwen2.5:3b).`
+          : "Ollama tidak mengembalikan jawaban teks.",
       );
     }
 
@@ -329,7 +364,7 @@ export async function requestOllamaProvider(
   }
 
   const payload = (await response.json().catch(() => undefined)) as {
-    message?: { content?: string };
+    message?: { content?: string; thinking?: string };
     error?: string;
   };
 
@@ -337,7 +372,7 @@ export async function requestOllamaProvider(
     throw new ProviderError("request_failed", `Ollama: ${payload.error}`);
   }
 
-  const message = payload?.message?.content?.trim();
+  const message = stripInlineThink(payload?.message?.content ?? "");
   if (!message) {
     throw new ProviderError(
       "request_failed",

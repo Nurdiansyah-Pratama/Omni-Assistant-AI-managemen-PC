@@ -193,7 +193,8 @@ export async function buildLiveContextSummary(): Promise<{
 }
 
 export function extractToolCall(text: string): ParsedToolCall | null {
-  const match = text.match(/<omni_tool>\s*([\s\S]*?)\s*<\/omni_tool>/i);
+  const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  const match = cleaned.match(/<omni_tool>\s*([\s\S]*?)\s*<\/omni_tool>/i);
   if (!match) return null;
 
   try {
@@ -213,7 +214,10 @@ export function extractToolCall(text: string): ParsedToolCall | null {
 }
 
 export function stripToolBlocks(text: string) {
-  return text.replace(/<omni_tool>[\s\S]*?<\/omni_tool>/gi, "").trim();
+  return text
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<omni_tool>[\s\S]*?<\/omni_tool>/gi, "")
+    .trim();
 }
 
 export async function executeAgentTool(call: ParsedToolCall): Promise<{
@@ -1333,11 +1337,20 @@ export async function tryHandleDirectChatSystemControl(
     return { handled: false };
   }
 
-  // 1. Restore full automatic control ("balik ke otomatis lagi", "mode otomatis aja", dll.)
-  const wantsRestoreAuto =
-    /\b(balik\w*\s+(?:ke\s+)?(?:mode\s+)?(?:otomatis|auto)|kembalikan\s+(?:ke\s+)?(?:mode\s+)?(?:otomatis|auto)|mode\s+(?:otomatis|auto)\s+(?:aja|saja|lagi)|atur\s+otomatis\s+(?:aja|lagi)|serahkan\s+ke\s+(?:otomatis|omni)|terserah\s+(?:kamu|omni))\b/.test(
+  // 1. Restore full automatic control ("balik ke otomatis lagi", "balik sistem otomatis",
+  // "kembali ke mode otomatis", "kembalikan semua pengaturan ke otomatis", "otomatisin lagi", dll.)
+  const isAiOrStartupAutoTopic =
+    /\b(ai|provider|gemini|openai|ollama|claude|huggingface|startup|boot|jadwal)\b/.test(
       text,
-    );
+    ) && !/\b(kipas|fan|baterai|batre|batrai|battery|sistem|pengaturan|profil)\b/.test(text);
+
+  const wantsRestoreAuto =
+    !isAiOrStartupAutoTopic &&
+    (/\b(balik\w*|kembali\w*|reset|normalin|otomatisin|serahkan|terserah)\b/.test(text) &&
+      /\b(otomatis|auto|omni|kamu)\b/.test(text) ||
+      /\b((?:mode|sistem)\s+(?:otomatis|auto)\s+(?:aja|saja|lagi)|atur\s+(?:sistem\s+)?otomatis\s*(?:aja|saja|lagi)?|biar\s+(?:sistem\s+)?otomatis(?:\s+lagi)?|pindah\w*\s+(?:ke\s+)?(?:mode\s+|sistem\s+)?(?:otomatis|auto))\b/.test(
+        text,
+      ));
 
   if (wantsRestoreAuto) {
     const mentionsFan = /\b(kipas|fan)\b/.test(text);
@@ -1360,9 +1373,59 @@ export async function tryHandleDirectChatSystemControl(
     };
   }
 
+  // 1b. Direct Safe RAM cleanup ("ringankan ram", "bersihkan ram")
+  if (
+    /\b(ringankan|bersihkan|bersihin|legakan|kosongkan|trim|free|boost)\s+ram\b/.test(
+      text,
+    )
+  ) {
+    const res = await executeAgentTool({ name: "free_memory_safe", args: {} });
+    return {
+      handled: true,
+      message: `${res.action.ok ? "Siap! " : ""}${res.outputForModel}`,
+      toolActions: [res.action],
+    };
+  }
+
+  // 1c. Direct live PC status check ("cek status pc", "cek suhu laptop", "cek kondisi laptop")
+  if (
+    /^(?:tolong\s+)?(?:cek|periksa|lihat|tampilkan|info)\s+(?:status|kondisi|suhu|baterai|ram|kipas)(?:\s+(?:pc|laptop|sistem|sekarang|saat ini))*$/i.test(
+      text.replace(/[.!]+$/, "").trim(),
+    )
+  ) {
+    const res = await executeAgentTool({ name: "get_system_status", args: {} });
+    return {
+      handled: true,
+      message: `### Status PC Real-Time\n${res.outputForModel
+        .split("\n")
+        .map((line) => `- ${line}`)
+        .join("\n")}`,
+      toolActions: [res.action],
+    };
+  }
+
+  // 1d. Direct manual profile switch ("aktifkan profil gaming", "pindah ke profil coding")
+  const profileMatch = text.match(
+    /\b(?:aktifkan|pindah\w*|ubah|ganti|set|pakai|pake)\s+(?:ke\s+)?profil\s+(coding|gaming|idle)\b/i,
+  );
+  if (profileMatch?.[1]) {
+    const profName =
+      profileMatch[1].charAt(0).toUpperCase() +
+      profileMatch[1].slice(1).toLowerCase();
+    const res = await executeAgentTool({
+      name: "set_profile",
+      args: { profile: profName },
+    });
+    return {
+      handled: true,
+      message: `Siap! ${res.outputForModel}\n\n_Bilang **"balik otomatis"** kapan saja agar Omni kembali memilih profil otomatis._`,
+      toolActions: [res.action],
+    };
+  }
+
   // 2. Direct Fan and/or Battery Mode Control
   const hasActionIntent =
-    /\b(ganti|ubah|pindah\w*|set|atur|nyala\w*|kenceng\w*|kencang\w*|pelan\w*|turun\w*|naik\w*|bikin|buat|pakai|pake|aktifkan|cas|charge|ngecas|mode)\b/.test(
+    /\b(ganti|ubah|pindah\w*|set|atur|nyala\w*|kenceng\w*|kencang\w*|percepat\w*|cepet\w*|pelan\w*|lambat\w*|turun\w*|naik\w*|bikin|buat|jadikan|jadiin|pakai|pake|aktifkan|cas|charge|ngecas|mode)\b/.test(
       text,
     );
   if (!hasActionIntent) {
@@ -1372,10 +1435,18 @@ export async function tryHandleDirectChatSystemControl(
   const durationMinutes = extractInlineDurationMinutes(text);
 
   let targetFan: FanMode | null = null;
-  if (/\b(kipas|fan)\b/.test(text)) {
-    if (/\b(performance|kencang|kenceng|maksimal|turbo|ngebut|tinggi|full\s*speed)\b/.test(text)) {
+  if (/\b(kipas\w*|fan\w*)\b/.test(text)) {
+    if (
+      /\b(performance|kencang\w*|kenceng\w*|percepat\w*|cepet\w*|maksimal\w*|turbo|ngebut\w*|tinggi\w*|naik\w*|full\s*speed)\b/.test(
+        text,
+      )
+    ) {
       targetFan = "performance";
-    } else if (/\b(standard|standar|normal|pelan|senyap|silent|kalem|rendah|turun|adem)\b/.test(text)) {
+    } else if (
+      /\b(standard|standar|normal\w*|pelan\w*|lambat\w*|senyap|silent|kalem|rendah|turun\w*|tenang\w*|adem|biasa)\b/.test(
+        text,
+      )
+    ) {
       targetFan = "standard";
     }
   }
@@ -1386,7 +1457,11 @@ export async function tryHandleDirectChatSystemControl(
       text,
     );
   if (mentionsBatteryContext) {
-    if (/\b(full\s*capacity|mode\s*full|cas\s*(?:penuh|full)|charge\s*(?:penuh|full)|ngecas\s*(?:penuh|full)|penuh\s*dulu|baterai\s*(?:ke\s*)?full|100\s*%)\b/.test(text)) {
+    if (
+      /\b(full\s*capacity|mode\s*full|cas\s*(?:penuh|full)|charge\s*(?:penuh|full)|ngecas\s*(?:penuh|full)|penuh\s*dulu|baterai\s*(?:ke\s*)?full|100\s*%)\b/.test(
+        text,
+      )
+    ) {
       targetBattery = "full";
     } else if (/\b(balanced|seimbang|80\s*%)\b/.test(text)) {
       targetBattery = "balanced";

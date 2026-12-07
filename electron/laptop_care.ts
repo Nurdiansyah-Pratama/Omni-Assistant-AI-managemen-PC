@@ -931,6 +931,9 @@ export function isHardwareCareQuestion(rawText: string): boolean {
     ) ||
     /\b(bersih\w*\s*kipas|bersihin\s*kipas|debu\s*kipas|heatsink|perawatan\s*laptop|rawat\s*laptop|rawat\s*mesin|agar\s*laptop\s*awet)\b/.test(
       t,
+    ) ||
+    /\b(jaga\s*baterai|rawat\s*baterai|tips\s*baterai|baterai.*awet|awet.*baterai|rawat\s*ssd|ssd\s*awet)\b/.test(
+      t,
     )
   );
 }

@@ -34,6 +34,7 @@ export interface ChatProviderInput {
   memoryNotes?: string[];
   enableTools?: boolean;
   systemPromptOverride?: string;
+  onStatus?: (status: string) => void;
   signal: AbortSignal;
 }
 

@@ -42,6 +42,12 @@ const toolInstructions = [
   "Jika pertanyaan user bisa dijawab langsung tanpa tool, jawab langsung secara normal tanpa tag <omni_tool>.",
 ].join("\n");
 
+const compactLocalToolInstructions = [
+  "Untuk aksi/status PC, balas HANYA 1 baris: <omni_tool>{\"name\":\"NAMA\",\"args\":{}}</omni_tool>",
+  "Tools: get_system_status({}), get_laptop_health({}), free_memory_safe({}), set_fan_mode({\"mode\":\"standard\"|\"performance\",\"durationMinutes\":60}), set_battery_mode({\"mode\":\"full\"|\"balanced\"|\"lifespan\",\"durationMinutes\":90}), restore_auto_control({\"target\":\"all\"|\"fan\"|\"battery\"}), set_profile({\"profile\":\"Coding\"|\"Gaming\"|\"Idle\"|null}), create_scheduled_task({\"triggerType\":\"battery_gte\"|\"timer\",\"threshold\":100,\"delayMinutes\":0,\"actionType\":\"set_battery_mode\"|\"set_fan_mode\"|\"notify\",\"actionArgs\":{\"mode\":\"balanced\"}}), list_scheduled_tasks({}), delete_scheduled_task({\"id\":\"all\"}).",
+  "Jika tidak perlu tool, jawab langsung singkat Bahasa Indonesia tanpa tag <omni_tool>.",
+].join("\n");
+
 export function buildSystemPrompt(input: {
   mode: VisionMode;
   focus?: string;
@@ -51,6 +57,27 @@ export function buildSystemPrompt(input: {
   memoryNotes?: string[];
   enableTools?: boolean;
 }) {
+  // Fast, compact prompt for local CPU Ollama models (e.g. qwen3:4b) so prefill & reasoning stay quick!
+  if (input.provider === "ollama") {
+    const shortContext = input.liveContextSummary
+      ? input.liveContextSummary
+          .split(/\r?\n/)
+          .filter((line) =>
+            /^(Profil|RAM|Suhu|Beban|Baterai|Perintah otomatis)/i.test(line),
+          )
+          .slice(0, 6)
+          .join("\n")
+      : "";
+    return [
+      "Kamu Omni Assistant, asisten kontrol PC & perawatan laptop. Jawab singkat, langsung, akurat dalam Bahasa Indonesia (pikirkan sesingkat mungkin).",
+      input.focus?.trim() ? `Fokus: ${input.focus.trim()}` : "",
+      shortContext ? `Konteks PC:\n${shortContext}` : "",
+      input.enableTools ? compactLocalToolInstructions : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+
   return [
     "Kamu adalah Omni Assistant, AI desktop co-pilot & system manager cerdas yang menjaga sistem dan mesin laptop user agar selalu optimal, dingin, awet, dan tahan lama.",
     "Jawab dalam Bahasa Indonesia yang natural, singkat, konkret, dan aman (kecuali user meminta bahasa lain).",

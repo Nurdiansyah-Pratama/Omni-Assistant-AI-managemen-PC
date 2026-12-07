@@ -859,7 +859,10 @@ export function parseNaturalTaskInstruction(
     }
   }
 
-  if (/\b(colok|dicolok|pasang charger|charge)\b/.test(text)) {
+  if (
+    /\b(colok|dicolok|pasang charger)\b/.test(text) ||
+    (/\bcharge\b/.test(text) && hasConditionIntent)
+  ) {
     return {
       triggerType: "power_plugged",
       delayMinutes,
@@ -902,7 +905,15 @@ export function parseNaturalTaskInstruction(
     };
   }
 
-  if (delayMinutes > 0) {
+  // Only treat bare duration as a delayed countdown timer when user asks to run AFTER
+  // the delay ("30 menit lagi", "setelah 1 jam", "tunggu 30 menit") or for reminders ("notify").
+  // Immediate temporary overrides ("ubah kipas ke performance 30 menit", "cas full selama 1 jam")
+  // belong to direct system control so they execute NOW for N minutes and then return to Auto!
+  const hasFutureDelayCue =
+    /\b(setelah|tunggu|biarkan|biarin|nanti|lagi|habis|dalam|dlm|sehabis|sesudah)\b/.test(
+      text,
+    );
+  if (delayMinutes > 0 && (actionType === "notify" || hasFutureDelayCue)) {
     return {
       triggerType: "timer",
       delayMinutes,
