@@ -22,7 +22,8 @@
     "start:admin": "node scripts/run-admin.mjs start",
     "preview": "vite preview",
     "dist:exe": "npm run icons && npm run build && electron-builder --win",
-    "dist:portable": "npm run icons && npm run build && electron-builder --win portable"
+    "dist:portable": "npm run icons && npm run build && electron-builder --win portable",
+    "tauri:build": "npm run build && cargo build --release --manifest-path src-tauri/Cargo.toml"
   },
   "build": {
     "appId": "com.omni.assistant",
@@ -87,6 +88,7 @@
     }
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
