@@ -58,6 +58,8 @@ export function SystemControlPanel({
   const [careTab, setCareTab] = useState<"tips" | "schedule" | "guides">("tips");
   const [startupStatus, setStartupStatus] = useState<StartupAppStatus | null>(null);
   const [startupBusy, setStartupBusy] = useState(false);
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeFeedback, setBridgeFeedback] = useState("");
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -627,7 +629,10 @@ export function SystemControlPanel({
                       ? "Performance"
                       : "Standard"}
                   </strong>{" "}
-                  (kembali otomatis dalam ~{status.activeOverrides.fan.remainingMinutes} mnt)
+                  {status.activeOverrides.fan.source === "ghelper"
+                    ? "(sinkron G-Helper · "
+                    : "("}
+                  kembali otomatis dalam ~{status.activeOverrides.fan.remainingMinutes} mnt)
                 </p>
               )}
               {status.activeOverrides.battery && (
@@ -636,7 +641,10 @@ export function SystemControlPanel({
                   <strong>
                     {formatBatteryModeLabel(status.activeOverrides.battery.mode)}
                   </strong>{" "}
-                  (kembali otomatis dalam ~{status.activeOverrides.battery.remainingMinutes} mnt)
+                  {status.activeOverrides.battery.source === "ghelper"
+                    ? "(sinkron G-Helper · "
+                    : "("}
+                  kembali otomatis dalam ~{status.activeOverrides.battery.remainingMinutes} mnt)
                 </p>
               )}
             </div>
@@ -1366,6 +1374,50 @@ export function SystemControlPanel({
         />
       </label>
 
+      <label className="mt-2 flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
+        <span>
+          <span className="block text-xs font-semibold text-slate-800">
+            Sinkron 2 arah G-Helper ↔ MyASUS
+          </span>
+          <span className="block text-[10px] text-slate-500">
+            Jaga mode kipas &amp; batas baterai tetap sinkron tanpa bentrok antar aplikasi ASUS.
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={draft.ghelperSyncEnabled}
+          onChange={(event) =>
+            setDraft((current) => ({
+              ...current,
+              ghelperSyncEnabled: event.target.checked,
+            }))
+          }
+          className="h-4 w-4 accent-indigo-600"
+        />
+      </label>
+
+      <label className="mt-2 flex items-center justify-between rounded-xl border border-slate-200 bg-white p-3">
+        <span>
+          <span className="block text-xs font-semibold text-slate-800">
+            Auto Refresh Rate OLED (60 ↔ 120 Hz)
+          </span>
+          <span className="block text-[10px] text-slate-500">
+            Otomatis 120 Hz saat colok charger dan turun ke 60 Hz saat baterai (ala ROG Panel Power Saver).
+          </span>
+        </span>
+        <input
+          type="checkbox"
+          checked={draft.autoRefreshRateEnabled}
+          onChange={(event) =>
+            setDraft((current) => ({
+              ...current,
+              autoRefreshRateEnabled: event.target.checked,
+            }))
+          }
+          className="h-4 w-4 accent-indigo-600"
+        />
+      </label>
+
       <div className="mt-2 grid grid-cols-3 gap-2">
         <NumberField
           label="Panas"
@@ -1445,6 +1497,145 @@ export function SystemControlPanel({
           60%
         </ControlButton>
       </ControlGroup>
+
+      {/* Ekosistem ASUS: G-Helper 2-Way Sync, OLED 60/120 Hz & AI Studio Camera */}
+      <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Ekosistem ASUS &amp; Layar OLED
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {status?.ghelper?.installed
+                ? `G-Helper ${status.ghelper.running ? "Aktif" : "Terpasang"} · Sync ${status.ghelper.syncEnabled ? "ON" : "OFF"}`
+                : "G-Helper belum terdeteksi"}
+              {status?.display?.currentHz
+                ? ` · Layar ${status.display.currentHz} Hz`
+                : ""}
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy}
+            onClick={async () => {
+              if (!window.assistant?.syncGHelper) return;
+              setBridgeBusy(true);
+              setBridgeFeedback("");
+              try {
+                const res = await window.assistant.syncGHelper();
+                setBridgeFeedback(res.message);
+                onSystemChanged?.();
+              } catch (err) {
+                setBridgeFeedback(
+                  err instanceof Error ? err.message : "Sinkronisasi G-Helper gagal.",
+                );
+              } finally {
+                setBridgeBusy(false);
+              }
+            }}
+            className="rounded-lg border border-sky-300 bg-white px-2 py-1 text-[10px] font-semibold text-sky-700 hover:bg-sky-100 disabled:opacity-60"
+          >
+            Sync 3 Arah
+          </button>
+        </div>
+
+        {(status?.display?.supportedHz?.length ?? 0) >= 2 && (
+          <div className="mt-2 flex items-center gap-1.5">
+            <span className="text-[10px] font-medium text-slate-600">
+              Refresh Rate:
+            </span>
+            {status!.display!.supportedHz.map((hz) => (
+              <button
+                key={hz}
+                type="button"
+                disabled={isBusy || bridgeBusy}
+                onClick={async () => {
+                  if (!window.assistant?.setDisplayRefreshRate) return;
+                  setBridgeBusy(true);
+                  setBridgeFeedback("");
+                  try {
+                    const res = await window.assistant.setDisplayRefreshRate(hz);
+                    setBridgeFeedback(res.message);
+                    onSystemChanged?.();
+                  } catch (err) {
+                    setBridgeFeedback(
+                      err instanceof Error
+                        ? err.message
+                        : "Gagal mengubah refresh rate.",
+                    );
+                  } finally {
+                    setBridgeBusy(false);
+                  }
+                }}
+                className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
+                  status?.display?.currentHz === hz
+                    ? "bg-sky-600 text-white"
+                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {hz} Hz
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy || !status?.ghelper?.installed}
+            onClick={async () => {
+              if (!window.assistant?.openGHelper) return;
+              setBridgeBusy(true);
+              setBridgeFeedback("");
+              try {
+                setBridgeFeedback(await window.assistant.openGHelper());
+                onSystemChanged?.();
+              } catch (err) {
+                setBridgeFeedback(
+                  err instanceof Error ? err.message : "Gagal membuka G-Helper.",
+                );
+              } finally {
+                setBridgeBusy(false);
+              }
+            }}
+            className="rounded-lg border border-slate-300 bg-white py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+          >
+            Buka G-Helper
+          </button>
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy || !status?.aiStudioCamera?.installed}
+            onClick={async () => {
+              if (!window.assistant?.openAiStudioCamera) return;
+              setBridgeBusy(true);
+              setBridgeFeedback("");
+              try {
+                setBridgeFeedback(await window.assistant.openAiStudioCamera());
+                onSystemChanged?.();
+              } catch (err) {
+                setBridgeFeedback(
+                  err instanceof Error
+                    ? err.message
+                    : "Gagal membuka AI Studio Camera.",
+                );
+              } finally {
+                setBridgeBusy(false);
+              }
+            }}
+            className="rounded-lg border border-violet-300 bg-violet-50 py-1.5 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-50"
+          >
+            {status?.aiStudioCamera?.running
+              ? "AI Camera ● Aktif"
+              : "Buka AI Studio Camera"}
+          </button>
+        </div>
+
+        {bridgeFeedback && (
+          <p className="mt-1.5 text-[10px] leading-snug text-sky-800">
+            {bridgeFeedback}
+          </p>
+        )}
+      </div>
 
       <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
         <p className="text-[11px] font-semibold text-slate-700">

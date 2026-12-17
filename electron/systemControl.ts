@@ -18,6 +18,24 @@ import { showNotification } from "./notification_service";
 import { addDecision } from "./memory_manager";
 import { recordThermalTelemetryAndAdvise } from "./laptop_care";
 import { isProcessElevated } from "./startup_manager";
+import {
+  applyDisplayRefreshRate,
+  getAiStudioCameraStatus,
+  getGHelperStatus,
+  markWmiSyncTimestamp,
+  openAiStudioCameraApp,
+  openGHelperApp,
+  pollGHelperExternalChange,
+  readDisplayRefreshInfo,
+  startGHelperConfigWatcher,
+  stopGHelperConfigWatcher,
+  syncStateToGHelperConfig,
+  syncStateToMyAsusIni,
+  type AiStudioCameraStatus,
+  type DisplayRefreshStatus,
+  type GHelperExternalChange,
+  type GHelperSyncStatus,
+} from "./ghelper_bridge";
 
 const execFileAsync = promisify(execFile);
 const POWERSHELL = path.join(
@@ -56,6 +74,8 @@ export interface AutomationSettings {
   samsungHighLoadPercent: number;
   samsungIdleLoadPercent: number;
   samsungMaxPerformanceTemperature: number;
+  ghelperSyncEnabled: boolean;
+  autoRefreshRateEnabled: boolean;
 }
 
 export interface SystemStatus {
@@ -90,14 +110,17 @@ export interface SystemStatus {
     fan: {
       mode: FanMode;
       remainingMinutes: number;
-      source: "chat" | "panel";
+      source: "chat" | "panel" | "ghelper";
     } | null;
     battery: {
       mode: BatteryMode;
       remainingMinutes: number;
-      source: "chat" | "panel";
+      source: "chat" | "panel" | "ghelper";
     } | null;
   };
+  ghelper: GHelperSyncStatus;
+  display: DisplayRefreshStatus;
+  aiStudioCamera: AiStudioCameraStatus;
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;
@@ -130,6 +153,8 @@ const defaultSettings: AutomationSettings = {
   samsungHighLoadPercent: 65,
   samsungIdleLoadPercent: 5,
   samsungMaxPerformanceTemperature: 65,
+  ghelperSyncEnabled: true,
+  autoRefreshRateEnabled: true,
 };
 
 type SystemNoticeListener = (notice: {
@@ -173,10 +198,14 @@ let lastAppliedFanMode: FanMode | null = null;
 let manualFullOverrideUntil = 0;
 let manualBatteryOverrideUntil = 0;
 let manualBatteryOverrideMode: BatteryMode | null = null;
-let manualBatteryOverrideSource: "chat" | "panel" = "panel";
+let manualBatteryOverrideSource: "chat" | "panel" | "ghelper" = "panel";
 let manualFanOverrideUntil = 0;
 let manualFanOverrideMode: FanMode | null = null;
-let manualFanOverrideSource: "chat" | "panel" = "panel";
+let manualFanOverrideSource: "chat" | "panel" | "ghelper" = "panel";
+let manualRefreshOverrideHz: number | null = null;
+let manualRefreshOverrideUntil = 0;
+let lastAutoRefreshPowerState: boolean | null = null;
+let powerMonitorBound = false;
 let batteryFullReachedAt: number | null = null;
 let batteryFullNotified = false;
 let heavyLoadStreak = 0;
@@ -486,6 +515,21 @@ export async function syncHardwareStateFromAsusWmi(force = false): Promise<{
 
     if (changed) {
       saveHardwareState();
+      if (automationSettings.ghelperSyncEnabled) {
+        syncStateToGHelperConfig({
+          ...(lastAppliedFanMode ? { fanMode: lastAppliedFanMode } : {}),
+          ...(lastAppliedBatteryMode
+            ? { batteryMode: lastAppliedBatteryMode }
+            : {}),
+        });
+        syncStateToMyAsusIni({
+          ...(lastAppliedFanMode ? { fanMode: lastAppliedFanMode } : {}),
+          ...(lastAppliedBatteryMode
+            ? { batteryMode: lastAppliedBatteryMode }
+            : {}),
+        });
+      }
+      markWmiSyncTimestamp();
     }
     return {
       synced: true,
@@ -604,6 +648,14 @@ function sanitizeSettings(
         Number(input.samsungMaxPerformanceTemperature) || 65,
       ),
     ),
+    ghelperSyncEnabled:
+      typeof input.ghelperSyncEnabled === "boolean"
+        ? input.ghelperSyncEnabled
+        : defaultSettings.ghelperSyncEnabled,
+    autoRefreshRateEnabled:
+      typeof input.autoRefreshRateEnabled === "boolean"
+        ? input.autoRefreshRateEnabled
+        : defaultSettings.autoRefreshRateEnabled,
   };
 }
 
@@ -938,7 +990,7 @@ export async function setFanMode(
   options?: {
     isManual?: boolean;
     durationMinutes?: number;
-    source?: "chat" | "panel";
+    source?: "chat" | "panel" | "ghelper";
   },
 ) {
   const value = mode === "performance" ? 2 : 0;
@@ -946,6 +998,10 @@ export async function setFanMode(
   lastAppliedFanMode = mode;
   lastFanChangeAt = Date.now();
   saveHardwareState();
+  if (automationSettings.ghelperSyncEnabled && options?.source !== "ghelper") {
+    syncStateToGHelperConfig({ fanMode: mode });
+  }
+  syncStateToMyAsusIni({ fanMode: mode });
   if (options?.isManual) {
     const mins = Math.max(
       5,
@@ -971,12 +1027,16 @@ export async function setBatteryMode(
   mode: BatteryMode,
   isManual = false,
   durationMinutes?: number,
-  source: "chat" | "panel" = "panel",
+  source: "chat" | "panel" | "ghelper" = "panel",
 ) {
   const value = mode === "lifespan" ? 60 : mode === "balanced" ? 80 : 100;
   await setAsusDevice(ASUS_DEVICE.batteryLimit, value);
   lastAppliedBatteryMode = mode;
   saveHardwareState();
+  if (automationSettings.ghelperSyncEnabled && source !== "ghelper") {
+    syncStateToGHelperConfig({ batteryMode: mode });
+  }
+  syncStateToMyAsusIni({ batteryMode: mode });
   if (isManual) {
     const mins = Math.max(
       5,
@@ -1025,6 +1085,12 @@ export function restoreAutoControl(
     manualBatteryOverrideUntil = 0;
     manualBatteryOverrideMode = null;
     manualFullOverrideUntil = 0;
+  }
+  if (target === "all") {
+    manualRefreshOverrideHz = null;
+    manualRefreshOverrideUntil = 0;
+    lastAutoRefreshPowerState = null;
+    void evaluateAutoRefreshRate(true);
   }
   const scopeLabel =
     target === "fan"
@@ -1078,14 +1144,25 @@ export async function getSystemStatus(
 
   const task = (async () => {
     try {
-      const [libreHardware, windowsHardware, topMemoryProcesses, batteryPercent, isAdmin] =
-        await Promise.all([
-          readLibreHardwareMonitor(),
-          readWindowsHardware(),
-          readTopMemoryProcesses(),
-          readBatteryPercent(),
-          isProcessElevated(),
-        ]);
+      const [
+        libreHardware,
+        windowsHardware,
+        topMemoryProcesses,
+        batteryPercent,
+        isAdmin,
+        ghelperStatus,
+        displayInfo,
+        aiStudioCameraStatus,
+      ] = await Promise.all([
+        readLibreHardwareMonitor(),
+        readWindowsHardware(),
+        readTopMemoryProcesses(),
+        readBatteryPercent(),
+        isProcessElevated(),
+        getGHelperStatus(automationSettings.ghelperSyncEnabled),
+        readDisplayRefreshInfo(),
+        getAiStudioCameraStatus(),
+      ]);
 
       // Periodically sync real ASUS EC state when running as Admin (catches MyASUS changes)
       if (isAdmin) {
@@ -1169,6 +1246,17 @@ export async function getSystemStatus(
         pendingBatteryRule: pendingBatteryTargetChecker?.() ?? null,
         isAdmin,
         activeOverrides: getActiveOverridesSnapshot(),
+        ghelper: ghelperStatus,
+        display: {
+          ...displayInfo,
+          autoRefreshRateEnabled: automationSettings.autoRefreshRateEnabled,
+          manualOverrideHz:
+            manualRefreshOverrideHz !== null &&
+            manualRefreshOverrideUntil > Date.now()
+              ? manualRefreshOverrideHz
+              : null,
+        },
+        aiStudioCamera: aiStudioCameraStatus,
         samsungMagician,
         automationEnabled: automationSettings.enabled,
         lastAction,
@@ -1270,6 +1358,22 @@ async function runAutomationCycle() {
   }
 
   const now = Date.now();
+
+  // Catch any external G-Helper changes even if fs.watch missed an event
+  if (automationSettings.ghelperSyncEnabled) {
+    const ext = pollGHelperExternalChange();
+    if (ext) {
+      handleGHelperExternalChange(ext);
+    }
+  }
+
+  // Expire manual display refresh override and enforce auto 60/120 Hz if power state changed
+  if (manualRefreshOverrideUntil > 0 && now >= manualRefreshOverrideUntil) {
+    manualRefreshOverrideUntil = 0;
+    manualRefreshOverrideHz = null;
+    lastAutoRefreshPowerState = null;
+  }
+  void evaluateAutoRefreshRate(false);
 
   // Auto-return expired temporary user overrides back to full autonomous control
   if (manualFanOverrideUntil > 0 && now >= manualFanOverrideUntil) {
@@ -1512,12 +1616,188 @@ function restartAutomationTimer() {
   );
 }
 
+function handleGHelperExternalChange(change: GHelperExternalChange) {
+  if (!automationSettings.ghelperSyncEnabled) return;
+  const parts: string[] = [];
+
+  if (change.fanMode && change.fanMode !== lastAppliedFanMode) {
+    lastAppliedFanMode = change.fanMode;
+    lastFanChangeAt = Date.now();
+    manualFanOverrideMode = change.fanMode;
+    manualFanOverrideSource = "ghelper";
+    manualFanOverrideUntil =
+      Date.now() + DEFAULT_MANUAL_FAN_OVERRIDE_MINUTES * 60_000;
+    syncStateToMyAsusIni({ fanMode: change.fanMode });
+    parts.push(
+      `Kipas → ${change.fanMode === "performance" ? "Performance" : "Standard"} (${DEFAULT_MANUAL_FAN_OVERRIDE_MINUTES} mnt)`,
+    );
+  }
+
+  if (change.batteryMode && change.batteryMode !== lastAppliedBatteryMode) {
+    lastAppliedBatteryMode = change.batteryMode;
+    manualBatteryOverrideMode = change.batteryMode;
+    manualBatteryOverrideSource = "ghelper";
+    manualBatteryOverrideUntil =
+      Date.now() + DEFAULT_MANUAL_BATTERY_OVERRIDE_MINUTES * 60_000;
+    if (change.batteryMode === "full") {
+      manualFullOverrideUntil = manualBatteryOverrideUntil;
+    } else {
+      manualFullOverrideUntil = 0;
+      batteryFullReachedAt = null;
+      batteryFullNotified = false;
+    }
+    syncStateToMyAsusIni({ batteryMode: change.batteryMode });
+    const batLabel =
+      change.batteryMode === "lifespan"
+        ? "60% Lifespan"
+        : change.batteryMode === "balanced"
+          ? "80% Balanced"
+          : "100% Full";
+    parts.push(
+      `Baterai → ${batLabel} (${DEFAULT_MANUAL_BATTERY_OVERRIDE_MINUTES} mnt)`,
+    );
+  }
+
+  if (parts.length > 0) {
+    saveHardwareState();
+    cachedSystemStatus = null;
+    const msg = `🔗 Sinkron dari G-Helper: ${parts.join(" · ")} (MyASUS & Omni ikut tersinkron).`;
+    lastAction = msg;
+    lastError = "";
+    addDecision(msg);
+    emitSystemNotice(msg);
+  }
+}
+
+async function evaluateAutoRefreshRate(force = false) {
+  if (!automationSettings.autoRefreshRateEnabled) return;
+  if (manualRefreshOverrideUntil > Date.now()) return;
+
+  const onBattery = powerMonitor.isOnBatteryPower();
+  if (!force && lastAutoRefreshPowerState === onBattery) return;
+  lastAutoRefreshPowerState = onBattery;
+
+  try {
+    const info = await readDisplayRefreshInfo(false);
+    if (info.supportedHz.length < 2) return;
+    const minHz = Math.min(...info.supportedHz);
+    const maxHz = Math.max(...info.supportedHz);
+    const targetHz = onBattery ? minHz : maxHz;
+    if (info.currentHz === targetHz) return;
+
+    const res = await applyDisplayRefreshRate(
+      targetHz,
+      automationSettings.ghelperSyncEnabled,
+    );
+    if (res.changed) {
+      cachedSystemStatus = null;
+      const msg = onBattery
+        ? `🖥️ Mode Baterai — refresh rate otomatis turun ke ${res.currentHz} Hz agar baterai OLED lebih hemat.`
+        : `⚡ Adaptor AC terhubung — refresh rate otomatis naik ke ${res.currentHz} Hz untuk tampilan ultra mulus.`;
+      lastAction = msg;
+      addDecision(msg);
+      emitSystemNotice(msg);
+    }
+  } catch {
+    // Never interrupt automation cycle on display refresh error
+  }
+}
+
+export async function setDisplayRefreshRateControl(
+  targetHz: number,
+  options?: { isManual?: boolean; durationMinutes?: number },
+) {
+  const res = await applyDisplayRefreshRate(
+    targetHz,
+    automationSettings.ghelperSyncEnabled,
+  );
+  if (options?.isManual !== false) {
+    const mins = Math.max(
+      5,
+      Math.min(720, Math.round(options?.durationMinutes ?? 60)),
+    );
+    manualRefreshOverrideHz = res.currentHz;
+    manualRefreshOverrideUntil = Date.now() + mins * 60_000;
+    lastAction = `🖥️ ${res.message} (manual ${mins} mnt, lalu balik auto 60/120 Hz).`;
+  } else {
+    lastAction = `🖥️ ${res.message}`;
+  }
+  lastError = "";
+  cachedSystemStatus = null;
+  return res;
+}
+
+export async function syncNowWithGHelper(): Promise<{
+  message: string;
+  fanMode: FanMode;
+  batteryMode: BatteryMode;
+}> {
+  const wmi = await syncHardwareStateFromAsusWmi(true);
+  const fanMode = wmi.fanMode ?? getFanMode();
+  const batteryMode = wmi.batteryMode ?? getBatteryMode();
+  const display = await readDisplayRefreshInfo(true);
+
+  if (automationSettings.ghelperSyncEnabled) {
+    syncStateToGHelperConfig({
+      fanMode,
+      batteryMode,
+      refreshRateHz: display.currentHz || undefined,
+    });
+  }
+  syncStateToMyAsusIni({ fanMode, batteryMode });
+  cachedSystemStatus = null;
+
+  const batPct =
+    batteryMode === "lifespan" ? "60%" : batteryMode === "balanced" ? "80%" : "100%";
+  const msg = `🔗 Sinkronisasi 3 arah selesai (Omni ↔ G-Helper ↔ MyASUS): Fan ${fanMode === "performance" ? "Performance" : "Standard"}, Baterai ${batPct}${display.currentHz ? `, Layar ${display.currentHz} Hz` : ""}.`;
+  lastAction = msg;
+  lastError = "";
+  return { message: msg, fanMode, batteryMode };
+}
+
+export async function openGHelper() {
+  const msg = await openGHelperApp();
+  lastAction = msg;
+  lastError = "";
+  cachedSystemStatus = null;
+  return msg;
+}
+
+export async function openAiStudioCamera() {
+  const msg = await openAiStudioCameraApp();
+  lastAction = msg;
+  lastError = "";
+  cachedSystemStatus = null;
+  return msg;
+}
+
+export function shutdownSystemControl() {
+  if (automationTimer) {
+    clearInterval(automationTimer);
+    automationTimer = null;
+  }
+  stopGHelperConfigWatcher();
+}
+
 export function initializeSystemControl() {
   loadSettings();
   loadHardwareState();
   // Prime CPU baseline without spawning heavy PowerShell at boot!
   sampleNativeCpuLoadPercent();
   void syncHardwareStateFromAsusWmi(true);
+  if (automationSettings.ghelperSyncEnabled) {
+    startGHelperConfigWatcher((change) => handleGHelperExternalChange(change));
+  }
+  if (!powerMonitorBound) {
+    powerMonitorBound = true;
+    powerMonitor.on("on-ac", () => {
+      void evaluateAutoRefreshRate(true);
+    });
+    powerMonitor.on("on-battery", () => {
+      void evaluateAutoRefreshRate(true);
+    });
+  }
+  void evaluateAutoRefreshRate(true);
   restartAutomationTimer();
 }
 
@@ -1531,6 +1811,13 @@ export function saveAutomationSettings(input: Partial<AutomationSettings>) {
     getSettingsFile(),
     JSON.stringify(automationSettings, null, 2),
   );
+  if (automationSettings.ghelperSyncEnabled) {
+    startGHelperConfigWatcher((change) => handleGHelperExternalChange(change));
+  } else {
+    stopGHelperConfigWatcher();
+  }
+  lastAutoRefreshPowerState = null;
+  void evaluateAutoRefreshRate(true);
   restartAutomationTimer();
   void runAutomationCycle();
   return automationSettings;

@@ -29,13 +29,18 @@ import {
   freeUpMemory,
   initializeSystemControl,
   onSystemNotice,
+  openAiStudioCamera,
+  openGHelper,
   openMyAsus,
   openSamsungMagicianApp,
   restoreAutoControl,
   saveAutomationSettings,
   setBatteryMode,
+  setDisplayRefreshRateControl,
   setFanMode,
   setSamsungMode,
+  shutdownSystemControl,
+  syncNowWithGHelper,
   type AutomationSettings,
   type BatteryMode,
   type FanMode,
@@ -565,6 +570,12 @@ if (gotSingleInstanceLock) {
       },
     );
     ipcMain.handle("system:open-myasus", () => openMyAsus());
+    ipcMain.handle("system:open-ghelper", () => openGHelper());
+    ipcMain.handle("system:sync-ghelper", () => syncNowWithGHelper());
+    ipcMain.handle("system:set-refresh-rate", (_event, hz: number) =>
+      setDisplayRefreshRateControl(Number(hz), { isManual: true }),
+    );
+    ipcMain.handle("system:open-ai-studio-camera", () => openAiStudioCamera());
     ipcMain.handle("system:open-samsung-magician", () =>
       openSamsungMagicianApp(),
     );
@@ -779,6 +790,7 @@ if (gotSingleInstanceLock) {
   app.on("before-quit", () => {
     activeStreamAbort?.abort();
     globalShortcut.unregisterAll();
+    shutdownSystemControl();
     stopTaskScheduler();
     flushMemorySync();
     flushLaptopCareSync();

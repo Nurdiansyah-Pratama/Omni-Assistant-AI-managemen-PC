@@ -10,9 +10,13 @@ import { getSafetySettings, markActionResult } from "../safety_guard";
 import {
   freeUpMemory,
   getSystemStatus,
+  openAiStudioCamera,
+  openGHelper,
   restoreAutoControl,
   setBatteryMode,
+  setDisplayRefreshRateControl,
   setFanMode,
+  syncNowWithGHelper,
   type BatteryMode,
   type FanMode,
 } from "../systemControl";
@@ -143,6 +147,16 @@ export async function buildLiveContextSummary(): Promise<{
       lines.push(
         `Baterai: ${batPct}${status.onBattery ? "Pakai Baterai" : "Adaptor AC"} | Mode cas: ${status.batteryMode} | Fan: ${status.fanMode}`,
       );
+      if (status.display?.currentHz) {
+        lines.push(
+          `Layar: ${status.display.width}x${status.display.height} @ ${status.display.currentHz} Hz (Auto 60/120 Hz: ${status.display.autoRefreshRateEnabled ? "Aktif" : "Nonaktif"})`,
+        );
+      }
+      if (status.ghelper?.installed) {
+        lines.push(
+          `G-Helper: ${status.ghelper.running ? "Aktif" : "Terpasang"} · Sinkron 2 arah: ${status.ghelper.syncEnabled ? "ON" : "OFF"}`,
+        );
+      }
       if (status.topMemoryProcesses.length > 0) {
         const top = status.topMemoryProcesses
           .slice(0, 3)
@@ -247,6 +261,9 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
           `Fan: ${status.fanMode} (${status.fanRpm ? `${status.fanRpm} RPM` : status.fanSource})`,
           `Baterai: ${batText}`,
           `Beban Sistem: ${status.workloadSummary}`,
+          `Layar OLED: ${status.display?.currentHz ? `${status.display.width}x${status.display.height} @ ${status.display.currentHz} Hz (Auto: ${status.display.autoRefreshRateEnabled ? "ON" : "OFF"})` : "tidak terbaca"}`,
+          `G-Helper Sync: ${status.ghelper?.installed ? `${status.ghelper.running ? "Berjalan" : "Terpasang"} · Sync ${status.ghelper.syncEnabled ? "Aktif" : "Nonaktif"}` : "belum terpasang"}`,
+          `AI Studio Camera: ${status.aiStudioCamera?.installed ? (status.aiStudioCamera.running ? "Sedang Berjalan" : "Siap Dibuka") : "belum ditemukan"}`,
           `SSD Samsung: ${status.samsungMagician.driveName ?? "tidak terdeteksi"}, mode ${status.samsungMagician.currentMode ?? "tidak diketahui"}`,
           `Top RAM: ${top || "tidak tersedia"}`,
         ].join("\n");
@@ -405,7 +422,68 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
             summary: res.message,
             ok: true,
           },
-          outputForModel: `${res.message} Omni sekarang kembali mengatur kipas, baterai, dan profil secara otomatis menyesuaikan suhu & beban kerja laptop.`,
+          outputForModel: `${res.message} Omni sekarang kembali mengatur kipas, baterai, layar 60/120 Hz, dan profil secara otomatis menyesuaikan kondisi laptop.`,
+        };
+      }
+
+      case "set_display_refresh_rate": {
+        const hz = Number(call.args.hz);
+        if (!Number.isFinite(hz) || hz < 30 || hz > 480) {
+          return {
+            action: {
+              tool,
+              summary: "Refresh rate tidak valid (gunakan 60 atau 120 Hz).",
+              ok: false,
+            },
+            outputForModel: "Parameter hz harus angka valid (misal 60 atau 120).",
+          };
+        }
+        const rawDur = Number(call.args.durationMinutes);
+        const durationMinutes =
+          Number.isFinite(rawDur) && rawDur >= 5
+            ? Math.min(720, Math.round(rawDur))
+            : 60;
+        const res = await setDisplayRefreshRateControl(hz, {
+          isManual: true,
+          durationMinutes,
+        });
+        addDecision(`Refresh rate → ${res.currentHz} Hz (${durationMinutes} mnt)`);
+        return {
+          action: {
+            tool,
+            summary: `Layar → ${res.currentHz} Hz`,
+            ok: true,
+          },
+          outputForModel: `${res.message} (override manual ${durationMinutes} menit, setelah itu kembali otomatis 60 Hz saat baterai ↔ 120 Hz saat charger; G-Helper ikut tersinkron).`,
+        };
+      }
+
+      case "sync_ghelper": {
+        const res = await syncNowWithGHelper();
+        addDecision(res.message);
+        return {
+          action: {
+            tool,
+            summary: res.message,
+            ok: true,
+          },
+          outputForModel: res.message,
+        };
+      }
+
+      case "open_ghelper": {
+        const msg = await openGHelper();
+        return {
+          action: { tool, summary: msg, ok: true },
+          outputForModel: msg,
+        };
+      }
+
+      case "open_ai_studio_camera": {
+        const msg = await openAiStudioCamera();
+        return {
+          action: { tool, summary: msg, ok: true },
+          outputForModel: `${msg} Pilih "OBS Virtual Camera" di Discord/Zoom/Google Meet setelah mengaktifkan Virtual Camera di AI Studio Camera.`,
         };
       }
 
@@ -1419,6 +1497,64 @@ export async function tryHandleDirectChatSystemControl(
     return {
       handled: true,
       message: `Siap! ${res.outputForModel}\n\n_Bilang **"balik otomatis"** kapan saja agar Omni kembali memilih profil otomatis._`,
+      toolActions: [res.action],
+    };
+  }
+
+  // 1e. Direct Display Refresh Rate control ("layar 60 hz", "ubah refresh rate ke 120hz")
+  const hzMatch = text.match(/\b(60|90|120|144|165|240)\s*hz\b/i);
+  if (
+    hzMatch &&
+    /\b(layar|screen|monitor|refresh|hz|ganti|ubah|pindah|set|atur|turun|naik|pakai|pake|mode)\b/i.test(
+      text,
+    )
+  ) {
+    const targetHz = Number(hzMatch[1]);
+    const dur = extractInlineDurationMinutes(text);
+    const res = await executeAgentTool({
+      name: "set_display_refresh_rate",
+      args: { hz: targetHz, durationMinutes: dur },
+    });
+    return {
+      handled: true,
+      message: `${res.action.ok ? "Siap! " : ""}${res.outputForModel}`,
+      toolActions: [res.action],
+    };
+  }
+
+  // 1f. Direct G-Helper sync / open & AI Studio Camera launch
+  if (
+    /\b(sinkron\w*|sync)\b/.test(text) &&
+    /\b(g-?helper|my\s*asus|asus)\b/.test(text)
+  ) {
+    const res = await executeAgentTool({ name: "sync_ghelper", args: {} });
+    return {
+      handled: true,
+      message: res.outputForModel,
+      toolActions: [res.action],
+    };
+  }
+  if (/\b(buka|jalankan|nyalakan|open|launch)\b/.test(text) && /\bg-?helper\b/.test(text)) {
+    const res = await executeAgentTool({ name: "open_ghelper", args: {} });
+    return {
+      handled: true,
+      message: res.outputForModel,
+      toolActions: [res.action],
+    };
+  }
+  if (
+    /\b(buka|jalankan|nyalakan|aktif\w*|open|launch)\b/.test(text) &&
+    /\b(ai\s*studio\s*cam\w*|ai\s*cam\w*|kamera\s*studio|studio\s*cam\w*)\b/.test(
+      text,
+    )
+  ) {
+    const res = await executeAgentTool({
+      name: "open_ai_studio_camera",
+      args: {},
+    });
+    return {
+      handled: true,
+      message: res.outputForModel,
       toolActions: [res.action],
     };
   }

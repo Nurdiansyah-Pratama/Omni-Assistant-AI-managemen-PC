@@ -85,6 +85,11 @@ contextBridge.exposeInMainWorld("assistant", {
   restoreAutoControl: (target?: "all" | "fan" | "battery") =>
     ipcRenderer.invoke("system:restore-auto", target),
   openMyAsus: () => ipcRenderer.invoke("system:open-myasus"),
+  openGHelper: () => ipcRenderer.invoke("system:open-ghelper"),
+  syncGHelper: () => ipcRenderer.invoke("system:sync-ghelper"),
+  setDisplayRefreshRate: (hz: number) =>
+    ipcRenderer.invoke("system:set-refresh-rate", hz),
+  openAiStudioCamera: () => ipcRenderer.invoke("system:open-ai-studio-camera"),
   openSamsungMagician: () =>
     ipcRenderer.invoke("system:open-samsung-magician"),
   setSamsungMode: (mode: string) =>

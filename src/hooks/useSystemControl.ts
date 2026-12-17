@@ -24,6 +24,8 @@ const fallbackSettings: AutomationSettings = {
   samsungHighLoadPercent: 65,
   samsungIdleLoadPercent: 5,
   samsungMaxPerformanceTemperature: 65,
+  ghelperSyncEnabled: true,
+  autoRefreshRateEnabled: true,
 };
 
 export function useSystemControl(enabled = true) {

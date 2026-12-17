@@ -20,7 +20,11 @@ const toolInstructions = [
   "- free_memory_safe: {} -> meringankan RAM proses background secara aman sekarang.",
   '- set_fan_mode: {"mode":"standard"|"performance","durationMinutes":60} -> mengubah mode kipas ASUS sesuai permintaan user sekarang (durasi opsional dalam menit, default 60 menit; setelah selesai otomatis balik ke kontrol otomatis Omni).',
   '- set_battery_mode: {"mode":"full"|"balanced"|"lifespan","durationMinutes":90} -> mengubah batas cas baterai ASUS sesuai permintaan user sekarang (full=100%, balanced=80%, lifespan=60%; durasi opsional, setelah selesai otomatis balik ke proteksi otomatis Omni).',
-  '- restore_auto_control: {"target":"all"|"fan"|"battery"} -> menghapus override manual dan langsung mengembalikan kipas, baterai, dan profil ke mode otomatis penuh Omni.',
+  '- restore_auto_control: {"target":"all"|"fan"|"battery"} -> menghapus override manual dan langsung mengembalikan kipas, baterai, layar 60/120 Hz, dan profil ke mode otomatis penuh Omni.',
+  '- set_display_refresh_rate: {"hz":60|120,"durationMinutes":60} -> mengubah refresh rate layar OLED (60 Hz hemat baterai atau 120 Hz mulus) dan menyinkronkannya ke G-Helper.',
+  "- sync_ghelper: {} -> menyinkronkan status kipas, batas baterai, dan refresh rate 3 arah antara Omni Assistant, G-Helper, dan MyASUS.",
+  "- open_ghelper: {} -> membuka/memfokuskan aplikasi G-Helper.",
+  "- open_ai_studio_camera: {} -> membuka aplikasi AI Studio Camera (Auto-Framing, Bokeh, Portrait Light).",
   '- set_profile: {"profile":"Coding"|"Gaming"|"Idle"|null} -> set profil manual atau null untuk otomatis.',
   '- set_windows_startup: {"enabled":true|false} -> mendaftarkan atau menghapus Omni Assistant dari Windows Startup Apps (Task Manager > Startup apps).',
   '- create_scheduled_task: {"title":"deskripsi singkat","triggerType":"battery_gte"|"battery_lte"|"ram_gte"|"cpu_temp_gte"|"power_plugged"|"power_unplugged"|"timer","threshold":100,"delayMinutes":0,"actionType":"set_battery_mode"|"set_fan_mode"|"set_samsung_mode"|"free_memory_safe"|"set_profile"|"notify","actionArgs":{"mode":"balanced"},"repeat":false} -> membuat perintah otomatis bersyarat atau berjeda waktu. Contoh: jika user bilang "kalau baterai 100% biarkan 1 jam lalu pindah ke balanced mode", pakai triggerType:"battery_gte", threshold:100, delayMinutes:60, actionType:"set_battery_mode", actionArgs:{"mode":"balanced"}. Jika user bilang "30 menit lagi ingatkan istirahat", pakai triggerType:"timer", delayMinutes:30, actionType:"notify", actionArgs:{"message":"Waktunya istirahat"}.',
@@ -44,7 +48,7 @@ const toolInstructions = [
 
 const compactLocalToolInstructions = [
   "Untuk aksi/status PC, balas HANYA 1 baris: <omni_tool>{\"name\":\"NAMA\",\"args\":{}}</omni_tool>",
-  "Tools: get_system_status({}), get_laptop_health({}), free_memory_safe({}), set_fan_mode({\"mode\":\"standard\"|\"performance\",\"durationMinutes\":60}), set_battery_mode({\"mode\":\"full\"|\"balanced\"|\"lifespan\",\"durationMinutes\":90}), restore_auto_control({\"target\":\"all\"|\"fan\"|\"battery\"}), set_profile({\"profile\":\"Coding\"|\"Gaming\"|\"Idle\"|null}), create_scheduled_task({\"triggerType\":\"battery_gte\"|\"timer\",\"threshold\":100,\"delayMinutes\":0,\"actionType\":\"set_battery_mode\"|\"set_fan_mode\"|\"notify\",\"actionArgs\":{\"mode\":\"balanced\"}}), list_scheduled_tasks({}), delete_scheduled_task({\"id\":\"all\"}).",
+  "Tools: get_system_status({}), get_laptop_health({}), free_memory_safe({}), set_fan_mode({\"mode\":\"standard\"|\"performance\",\"durationMinutes\":60}), set_battery_mode({\"mode\":\"full\"|\"balanced\"|\"lifespan\",\"durationMinutes\":90}), set_display_refresh_rate({\"hz\":60|120}), sync_ghelper({}), open_ghelper({}), open_ai_studio_camera({}), restore_auto_control({\"target\":\"all\"|\"fan\"|\"battery\"}), set_profile({\"profile\":\"Coding\"|\"Gaming\"|\"Idle\"|null}), create_scheduled_task({\"triggerType\":\"battery_gte\"|\"timer\",\"threshold\":100,\"delayMinutes\":0,\"actionType\":\"set_battery_mode\"|\"set_fan_mode\"|\"notify\",\"actionArgs\":{\"mode\":\"balanced\"}}), list_scheduled_tasks({}), delete_scheduled_task({\"id\":\"all\"}).",
   "Jika tidak perlu tool, jawab langsung singkat Bahasa Indonesia tanpa tag <omni_tool>.",
 ].join("\n");
 

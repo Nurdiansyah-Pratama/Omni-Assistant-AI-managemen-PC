@@ -25,6 +25,35 @@ export interface AutomationSettings {
   samsungHighLoadPercent: number;
   samsungIdleLoadPercent: number;
   samsungMaxPerformanceTemperature: number;
+  ghelperSyncEnabled: boolean;
+  autoRefreshRateEnabled: boolean;
+}
+
+export interface GHelperSyncStatus {
+  installed: boolean;
+  running: boolean;
+  syncEnabled: boolean;
+  exePath: string | null;
+  configPath: string;
+  performanceMode: number | null;
+  chargeLimit: number | null;
+  lastSyncAt: string | null;
+  lastSyncDirection: "omni->ghelper" | "ghelper->omni" | "wmi" | null;
+}
+
+export interface DisplayRefreshStatus {
+  width: number;
+  height: number;
+  currentHz: number;
+  supportedHz: number[];
+  autoRefreshRateEnabled: boolean;
+  manualOverrideHz: number | null;
+}
+
+export interface AiStudioCameraStatus {
+  installed: boolean;
+  running: boolean;
+  exePath: string | null;
 }
 
 export interface SamsungMagicianStatus {
@@ -82,14 +111,17 @@ export interface SystemStatus {
     fan: {
       mode: FanMode;
       remainingMinutes: number;
-      source?: "chat" | "panel";
+      source?: "chat" | "panel" | "ghelper";
     } | null;
     battery: {
       mode: BatteryMode;
       remainingMinutes: number;
-      source?: "chat" | "panel";
+      source?: "chat" | "panel" | "ghelper";
     } | null;
   };
+  ghelper?: GHelperSyncStatus;
+  display?: DisplayRefreshStatus;
+  aiStudioCamera?: AiStudioCameraStatus;
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;

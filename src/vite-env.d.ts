@@ -105,6 +105,19 @@ declare global {
         target?: "all" | "fan" | "battery",
       ) => Promise<{ message: string }>;
       openMyAsus: () => Promise<void>;
+      openGHelper: () => Promise<string>;
+      syncGHelper: () => Promise<{
+        message: string;
+        fanMode: FanMode;
+        batteryMode: BatteryMode;
+      }>;
+      setDisplayRefreshRate: (hz: number) => Promise<{
+        changed: boolean;
+        currentHz: number;
+        supportedHz: number[];
+        message: string;
+      }>;
+      openAiStudioCamera: () => Promise<string>;
       setSamsungMode: (mode: SamsungMode) => Promise<void>;
       openSamsungMagician: () => Promise<void>;
       getDashboardSnapshot: () => Promise<DashboardSnapshot>;
