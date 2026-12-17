@@ -1,10 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_router;
+mod ai_settings;
 mod asus_acpi;
 mod hardware;
 mod settings;
+mod vision_capture;
 
 use std::fs;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,6 +17,10 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{LogicalPosition, LogicalSize, Manager, State};
 
+use ai_router::{ChatRequestIn, ScreenAnalysisOut};
+use ai_settings::{
+    OllamaLocalStatus, ProviderTestResult, PublicVisionSettings, VisionSettingsInput,
+};
 use asus_acpi::{BatteryMode, FanMode};
 use hardware::{DisplayRefreshChangeResult, MemoryCleanupResult};
 use settings::{AutomationSettings, OmniEngine, SystemStatus, UserMemoryNote};
@@ -26,6 +34,7 @@ const SCREEN_MARGIN: f64 = 16.0;
 struct AppState {
     engine: Arc<Mutex<OmniEngine>>,
     expanded: Mutex<bool>,
+    chat_abort: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,32 +53,21 @@ struct RestoreResult {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DirectChatInput {
-    messages: Vec<SimpleChatMessage>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SimpleChatMessage {
-    role: String,
-    content: String,
+struct AnalyzeScreenInput {
+    mode: Option<String>,
+    user_prompt: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DirectChatResponse {
-    reply: String,
-    provider: String,
-    model: String,
-    tool_actions: Vec<DirectToolAction>,
+struct TestProviderResponse {
+    settings: PublicVisionSettings,
+    result: ProviderTestResult,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DirectToolAction {
-    tool: String,
-    summary: String,
-    ok: bool,
-}
+/* ============================================================================
+ * Window & Hardware Commands (Fase 1)
+ * ============================================================================ */
 
 #[tauri::command]
 fn set_expanded(
@@ -214,6 +212,11 @@ fn open_task_manager() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn read_clipboard() -> String {
+    vision_capture::read_clipboard_text()
+}
+
+#[tauri::command]
 fn get_memory_notes() -> Vec<UserMemoryNote> {
     let path = settings::user_data_dir().join("notes.json");
     fs::read_to_string(path)
@@ -265,7 +268,7 @@ fn get_laptop_health_report(state: State<'_, AppState>) -> Result<serde_json::Va
             "fullChargeCapacityMwh": null,
             "healthPercent": null,
             "cycleCount": null,
-            "source": "Native Rust Engine (Fase 1)"
+            "source": "Native Rust Engine"
         },
         "drives": [],
         "volumes": vols,
@@ -288,203 +291,86 @@ fn get_laptop_health_report(state: State<'_, AppState>) -> Result<serde_json::Va
     }))
 }
 
-/// Instant zero-latency native Rust command router for hardware/system chat instructions
-/// (Fase 2 will attach the full 7-provider streaming AI Router here).
+/* ============================================================================
+ * 7-Provider AI Router, DPAPI Settings, Vision & Ollama Commands (Fase 2)
+ * ============================================================================ */
+
 #[tauri::command]
-fn chat_direct_command(
-    state: State<'_, AppState>,
-    input: DirectChatInput,
-) -> Result<DirectChatResponse, String> {
-    let last_user = input
-        .messages
-        .iter()
-        .rev()
-        .find(|m| m.role == "user")
-        .map(|m| m.content.trim().to_string())
-        .unwrap_or_default();
-    let low = last_user.to_ascii_lowercase();
+fn get_vision_settings() -> PublicVisionSettings {
+    ai_settings::get_public_vision_settings()
+}
 
-    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
+#[tauri::command]
+fn save_vision_settings(input: VisionSettingsInput) -> Result<PublicVisionSettings, String> {
+    ai_settings::save_vision_settings(input)
+}
 
-    // 1. Display refresh rate 60/120 Hz
-    if low.contains("60 hz") || low.contains("60hz") {
-        let res = eng.set_display_refresh(60, true, 60)?;
-        return Ok(DirectChatResponse {
-            reply: format!("Siap! {}", res.message),
-            provider: "omni-rust-core".to_string(),
-            model: "native-win32".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "set_display_refresh_rate".to_string(),
-                summary: res.message,
-                ok: true,
-            }],
-        });
-    }
-    if low.contains("120 hz") || low.contains("120hz") {
-        let res = eng.set_display_refresh(120, true, 60)?;
-        return Ok(DirectChatResponse {
-            reply: format!("Siap! {}", res.message),
-            provider: "omni-rust-core".to_string(),
-            model: "native-win32".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "set_display_refresh_rate".to_string(),
-                summary: res.message,
-                ok: true,
-            }],
-        });
-    }
+#[tauri::command]
+fn remove_provider_api_key(provider: String) -> PublicVisionSettings {
+    ai_settings::remove_provider_api_key(&provider)
+}
 
-    // 2. Awake toggle
-    if low.contains("awake") || low.contains("jangan sleep") || low.contains("cegah sleep") {
-        let enable = !(low.contains("mati") || low.contains("off") || low.contains("nonaktif"));
-        eng.set_awake(enable);
-        return Ok(DirectChatResponse {
-            reply: eng.last_action.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-win32".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "set_awake_mode".to_string(),
-                summary: eng.last_action.clone(),
-                ok: true,
-            }],
-        });
-    }
-
-    // 3. RAM Trim
-    if low.contains("ringankan ram") || low.contains("bersihkan ram") || low == "/ram" {
-        let res = eng.free_memory();
-        return Ok(DirectChatResponse {
-            reply: format!("Siap! {}", res.message),
-            provider: "omni-rust-core".to_string(),
-            model: "native-win32".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "free_memory_safe".to_string(),
-                summary: res.message,
-                ok: true,
-            }],
-        });
-    }
-
-    // 4. Sync G-Helper / Launch G-Helper / Launch AI Studio Camera
-    if (low.contains("sinkron") || low.contains("sync")) && (low.contains("ghelper") || low.contains("g-helper")) {
-        let (msg, _, _) = eng.sync_now_with_ghelper();
-        return Ok(DirectChatResponse {
-            reply: msg.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-atkacpi".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "sync_ghelper".to_string(),
-                summary: msg,
-                ok: true,
-            }],
-        });
-    }
-    if low.contains("ai studio") || low.contains("kamera studio") || low.contains("ai camera") {
-        let msg = open_ai_studio_camera()?;
-        return Ok(DirectChatResponse {
-            reply: msg.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-win32".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "open_ai_studio_camera".to_string(),
-                summary: msg,
-                ok: true,
-            }],
-        });
-    }
-    if (low.contains("buka") || low.contains("open")) && (low.contains("ghelper") || low.contains("g-helper")) {
-        let msg = open_ghelper()?;
-        return Ok(DirectChatResponse {
-            reply: msg.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-win32".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "open_ghelper".to_string(),
-                summary: msg,
-                ok: true,
-            }],
-        });
-    }
-
-    // 5. Fan & Battery & Restore Auto
-    if low.contains("balik otomatis") || low.contains("kembali otomatis") || low == "/otomatis" {
-        let msg = eng.restore_auto("all");
-        return Ok(DirectChatResponse {
-            reply: msg.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-atkacpi".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "restore_auto_control".to_string(),
-                summary: msg,
-                ok: true,
-            }],
-        });
-    }
-    if low.contains("kipas") || low.contains("fan") {
-        let target = if low.contains("perf") || low.contains("kenc") || low.contains("turbo") {
-            FanMode::Performance
-        } else {
-            FanMode::Standard
-        };
-        eng.set_fan_mode(target, true, 60, "chat")?;
-        return Ok(DirectChatResponse {
-            reply: eng.last_action.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-atkacpi".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "set_fan_mode".to_string(),
-                summary: eng.last_action.clone(),
-                ok: true,
-            }],
-        });
-    }
-    if low.contains("baterai") || low.contains("batre") || low.contains("battery") || low.contains("80%") || low.contains("60%") || low.contains("100%") {
-        let target = if low.contains("60") || low.contains("lifespan") {
-            BatteryMode::Lifespan
-        } else if low.contains("100") || low.contains("full") {
-            BatteryMode::Full
-        } else {
-            BatteryMode::Balanced
-        };
-        eng.set_battery_mode(target, true, 90, "chat")?;
-        return Ok(DirectChatResponse {
-            reply: eng.last_action.clone(),
-            provider: "omni-rust-core".to_string(),
-            model: "native-atkacpi".to_string(),
-            tool_actions: vec![DirectToolAction {
-                tool: "set_battery_mode".to_string(),
-                summary: eng.last_action.clone(),
-                ok: true,
-            }],
-        });
-    }
-
-    // 6. Status summary fallback (Fase 1)
-    let st = eng.get_status();
-    Ok(DirectChatResponse {
-        reply: format!(
-            "### Omni Assistant Rust Core (Fase 1 · Tauri v2)\n\
-             - **RAM:** {}% ({} MB bebas) · **CPU:** {:.0}%\n\
-             - **ASUS ATKACPI:** {} · **Fan:** {:?} · **Baterai:** {:?} ({}%)\n\
-             - **Layar OLED:** {}×{} @ **{} Hz** · **G-Helper:** {} · **Awake:** {}\n\n\
-             _Perintah lokal yang sudah aktif di Fase 1: `kipas performance/standard`, `baterai 60%/80%/100%`, `layar 60hz/120hz`, `ringankan ram`, `sinkron g-helper`, `buka ai studio camera`, `awake on/off`, `balik otomatis`. Multi-provider AI Chat penuh (7 provider + Ollama) akan disambungkan di **Fase 2**!_",
-            st.memory_used_percent,
-            st.memory_available_mb,
-            st.cpu_load_percent.unwrap_or(0.0),
-            if st.hardware_monitor_connected { "Terhubung Native (0 PowerShell)" } else { "Standby" },
-            st.fan_mode,
-            st.battery_mode,
-            st.battery_percent.unwrap_or(0),
-            st.display.width,
-            st.display.height,
-            st.display.current_hz,
-            if st.ghelper.running { "Aktif" } else { "Siap" },
-            if st.awake_enabled { "Aktif" } else { "Nonaktif" }
-        ),
-        provider: "omni-rust-core".to_string(),
-        model: "fase-1-native".to_string(),
-        tool_actions: vec![],
+#[tauri::command]
+async fn test_provider(provider: String) -> Result<TestProviderResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (settings, result) = ai_router::test_ai_provider(&provider);
+        TestProviderResponse { settings, result }
     })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
+}
+
+#[tauri::command]
+async fn chat_ai(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: ChatRequestIn,
+) -> Result<serde_json::Value, String> {
+    let engine = Arc::clone(&state.engine);
+    let abort = Arc::clone(&state.chat_abort);
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_router::handle_ai_chat(Some(app), &engine, &abort, input)
+    })
+    .await
+    .map_err(|e| format!("Chat task error: {e}"))
+}
+
+#[tauri::command]
+fn abort_chat(state: State<'_, AppState>) {
+    state.chat_abort.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command]
+async fn analyze_screen(input: Option<AnalyzeScreenInput>) -> Result<ScreenAnalysisOut, String> {
+    let mode = input
+        .as_ref()
+        .and_then(|i| i.mode.clone())
+        .unwrap_or_else(|| "general".to_string());
+    let prompt = input.and_then(|i| i.user_prompt);
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = ai_settings::load_resolved_settings();
+        ai_router::analyze_screen_with_settings(&resolved, &mode, prompt.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Vision task error: {e}"))?
+}
+
+#[tauri::command]
+async fn detect_ollama(base_url: Option<String>) -> Result<OllamaLocalStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_settings::detect_ollama_status(base_url.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ollama detect error: {e}"))
+}
+
+#[tauri::command]
+async fn start_ollama(base_url: Option<String>) -> Result<OllamaLocalStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_settings::start_ollama_service(base_url.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Ollama start error: {e}"))
 }
 
 fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
@@ -500,21 +386,63 @@ fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
 }
 
 fn run_selftest_cli() {
-    println!("=== Omni Assistant Rust Core (Fase 1) Self-Test ===");
+    println!("=== Omni Assistant Rust Core (Fase 2) Self-Test ===");
     let mut eng = OmniEngine::new();
     let st = eng.get_status();
     println!("ATKACPI (\\\\.\\ATKACPI) Available : {}", asus_acpi::acpi_is_available());
-    println!("Process Elevated (Admin)        : {}", st.is_admin);
-    println!("Fan Mode (ATKACPI)              : {:?}", st.fan_mode);
-    println!("Battery Mode (ATKACPI)          : {:?}", st.battery_mode);
-    println!("CPU Temp (ATKACPI EC)           : {:?}", st.temperature_celsius);
-    println!("Fan RPM                         : {:?} ({})", st.fan_rpm, st.fan_source);
-    println!("Power Status                    : onBattery={} pct={:?}", st.on_battery, st.battery_percent);
-    println!("Display OLED                    : {}x{} @ {} Hz (supported: {:?})", st.display.width, st.display.height, st.display.current_hz, st.display.supported_hz);
-    println!("RAM                             : {}% used ({} MB free)", st.memory_used_percent, st.memory_available_mb);
-    println!("G-Helper                        : installed={} running={} limit={:?}", st.ghelper.installed, st.ghelper.running, st.ghelper.charge_limit);
-    println!("AI Studio Camera                : installed={} running={}", st.ai_studio_camera.installed, st.ai_studio_camera.running);
-    println!("SELFTEST OK!");
+    println!("Fan / Battery (ATKACPI)         : {:?} / {:?}", st.fan_mode, st.battery_mode);
+    println!("Display OLED                    : {}x{} @ {} Hz ({:?})", st.display.width, st.display.height, st.display.current_hz, st.display.supported_hz);
+    println!("G-Helper / AI Studio Camera     : gh_running={} cam_installed={}", st.ghelper.running, st.ai_studio_camera.installed);
+
+    // Fase 2 checks:
+    let cap = vision_capture::capture_primary_screen_jpeg_b64().expect("Win32 GDI capture failed");
+    println!(
+        "Win32 GDI Vision Capture        : {}x{} -> JPEG Base64 ({} chars)",
+        cap.width,
+        cap.height,
+        cap.jpeg_base64.len()
+    );
+
+    #[cfg(windows)]
+    {
+        let sample = b"omni-dpapi-roundtrip-check";
+        let enc = hardware::dpapi_protect(sample).expect("DPAPI protect failed");
+        let dec = hardware::dpapi_unprotect(&enc).expect("DPAPI unprotect failed");
+        assert_eq!(sample.as_slice(), dec.as_slice());
+        println!("Windows DPAPI Round-Trip        : OK ({} bytes encrypted)", enc.len());
+    }
+
+    let ollama = ai_settings::detect_ollama_status(None);
+    println!(
+        "Local Ollama Auto-Detect        : installed={} running={} models={:?}",
+        ollama.installed, ollama.running, ollama.models
+    );
+
+    let pub_ai = ai_settings::get_public_vision_settings();
+    println!(
+        "AI Router Settings Loaded       : provider={} ollama_model={}",
+        pub_ai.provider, pub_ai.ollama_model
+    );
+
+    // Direct 0ms Rust chat command check
+    let engine_arc = Arc::new(Mutex::new(eng));
+    let abort = Arc::new(AtomicBool::new(false));
+    let chat_res = ai_router::handle_ai_chat(
+        None,
+        &engine_arc,
+        &abort,
+        ChatRequestIn {
+            request_id: Some("selftest-1".to_string()),
+            messages: vec![ai_router::ChatMessageIn {
+                role: "user".to_string(),
+                content: "sinkron g-helper".to_string(),
+            }],
+            mode: Some("general".to_string()),
+            focus: None,
+        },
+    );
+    println!("Direct Chat Command ('sinkron') : ok={} msg={}", chat_res["ok"], chat_res["message"]);
+    println!("SELFTEST FASE 2 OK!");
 }
 
 fn main() {
@@ -530,13 +458,13 @@ fn main() {
         .manage(AppState {
             engine,
             expanded: Mutex::new(false),
+            chat_abort: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 position_bottom_right(&win, COMPACT_W, COMPACT_H);
             }
 
-            // Build native Windows system tray menu
             let toggle_item = MenuItem::with_id(app, "toggle", "Tampilkan / Sembunyikan Omni", true, None::<&str>)?;
             let trim_item = MenuItem::with_id(app, "trim_ram", "Ringankan RAM Sekarang (Native Rust)", true, None::<&str>)?;
             let sync_item = MenuItem::with_id(app, "sync_gh", "Sinkron 3 Arah (G-Helper + MyASUS)", true, None::<&str>)?;
@@ -609,7 +537,6 @@ fn main() {
             }
             let _ = tray_builder.build(app)?;
 
-            // Lightweight native Rust automation daemon thread (0 Node/PowerShell overhead!)
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(15));
                 if let Ok(mut eng) = bg_engine.lock() {
@@ -636,11 +563,20 @@ fn main() {
             open_ghelper,
             open_ai_studio_camera,
             open_task_manager,
+            read_clipboard,
             get_memory_notes,
             add_memory_note,
             remove_memory_note,
             get_laptop_health_report,
-            chat_direct_command,
+            get_vision_settings,
+            save_vision_settings,
+            remove_provider_api_key,
+            test_provider,
+            chat_ai,
+            abort_chat,
+            analyze_screen,
+            detect_ollama,
+            start_ollama,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Omni Assistant Tauri v2");

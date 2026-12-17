@@ -4,6 +4,8 @@
  * Leaves Electron preload (`electron/preload.ts`) 100% untouched!
  */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { ChatRequest, ChatResponse, ChatStreamEvent } from "./types/chat";
 import type {
   AutomationSettings,
   BatteryMode,
@@ -12,6 +14,15 @@ import type {
   MemoryCleanupResult,
   SystemStatus,
 } from "./types/systemControl";
+import type {
+  AiProvider,
+  OllamaLocalStatus,
+  ProviderTestResult,
+  ScreenAnalysis,
+  VisionMode,
+  VisionSettings,
+  VisionSettingsInput,
+} from "./types/vision";
 
 export function installTauriBridgeIfNeeded() {
   if (typeof window === "undefined") return;
@@ -28,7 +39,7 @@ export function installTauriBridgeIfNeeded() {
       void invoke("close_window");
     },
 
-    // --- Fase 1 Fully Native Rust Hardware, ASUS ATKACPI, G-Helper Sync & Display ---
+    // --- Fase 1: Native Rust Hardware, ASUS ATKACPI, G-Helper Sync & Display ---
     getSystemStatus: () => invoke<SystemStatus>("get_system_status"),
     getAutomationSettings: () =>
       invoke<AutomationSettings>("get_automation_settings"),
@@ -57,66 +68,69 @@ export function installTauriBridgeIfNeeded() {
       }>("set_display_refresh_rate", { hz }),
     openAiStudioCamera: () => invoke<string>("open_ai_studio_camera"),
     openTaskManager: () => invoke<string>("open_task_manager"),
+    readClipboard: () => invoke<string>("read_clipboard"),
     getMemoryNotes: () => invoke("get_memory_notes"),
     addMemoryNote: (note: string) => invoke("add_memory_note", { note }),
     removeMemoryNote: (id: string) => invoke("remove_memory_note", { id }),
     getLaptopHealthReport: () =>
       invoke<LaptopHealthReport>("get_laptop_health_report"),
 
-    // --- Fase 1 Direct Rust Hardware Chat (Fase 2 will wire full 7-provider streaming AI) ---
-    chat: (input) => invoke("chat_direct_command", { input }),
-    chatStream: (input) => invoke("chat_direct_command", { input }),
-    abortChat: () => {},
-    onChatStreamEvent: () => noopUnsub,
+    // --- Fase 2: Native Rust 7-Provider Streaming AI Router, DPAPI, Vision & Ollama ---
+    getVisionSettings: () => invoke<VisionSettings>("get_vision_settings"),
+    saveVisionSettings: (input: VisionSettingsInput) =>
+      invoke<VisionSettings>("save_vision_settings", { input }),
+    removeProviderApiKey: (provider: AiProvider) =>
+      invoke<VisionSettings>("remove_provider_api_key", { provider }),
+    testProvider: (provider: AiProvider) =>
+      invoke<{ settings: VisionSettings; result: ProviderTestResult }>(
+        "test_provider",
+        { provider },
+      ),
+    chat: (input: ChatRequest) => invoke<ChatResponse>("chat_ai", { input }),
+    chatStream: (input: ChatRequest) =>
+      invoke<ChatResponse>("chat_ai", { input }),
+    abortChat: () => {
+      void invoke("abort_chat");
+    },
+    onChatStreamEvent: (callback: (event: ChatStreamEvent) => void) => {
+      let unlistenFn: (() => void) | null = null;
+      let cancelled = false;
+      void listen<ChatStreamEvent>("assistant:chat-stream-event", (ev) => {
+        if (!cancelled) callback(ev.payload);
+      }).then((fn) => {
+        if (cancelled) {
+          fn();
+        } else {
+          unlistenFn = fn;
+        }
+      });
+      return () => {
+        cancelled = true;
+        unlistenFn?.();
+      };
+    },
     onQuickAction: () => noopUnsub,
+    analyzeScreen: (input?: { mode?: VisionMode; userPrompt?: string }) =>
+      invoke<ScreenAnalysis>("analyze_screen", { input }),
+    detectOllama: (baseUrl?: string) =>
+      invoke<OllamaLocalStatus>("detect_ollama", { baseUrl }),
+    startOllama: (baseUrl?: string) =>
+      invoke<OllamaLocalStatus>("start_ollama", { baseUrl }),
+
+    // --- Fase 3 placeholders (Scheduler, Voice STT, Startup Manager) ---
     transcribeAudio: async () => ({
       ok: false,
-      error: "Voice STT akan disambungkan pada Fase 2 Tauri Rust.",
+      error: "Voice STT akan disambungkan pada Fase 3 Tauri Rust.",
     }),
-    readClipboard: async () => "",
-    analyzeScreen: async () =>
-      ({
-        displayName: "Primary",
-        width: 2880,
-        height: 1800,
-        analysis:
-          "Vision screenshot analyzer akan disambungkan pada Fase 2 Tauri Rust.",
-        summary:
-          "Vision screenshot analyzer akan disambungkan pada Fase 2 Tauri Rust.",
-        tips: [],
-        mode: "general",
-        provider: "ollama",
-        model: "fase-1",
-        capturedAt: new Date().toISOString(),
-      }) as never,
-    getVisionSettings: async () =>
-      ({
-        selectedProvider: "ollama",
-        autoFallback: true,
-        providers: {},
-      }) as never,
-    saveVisionSettings: async () =>
-      ({
-        selectedProvider: "ollama",
-        autoFallback: true,
-        providers: {},
-      }) as never,
-    removeProviderApiKey: async () =>
-      ({
-        selectedProvider: "ollama",
-        autoFallback: true,
-        providers: {},
-      }) as never,
-    testProvider: async () =>
-      ({
-        settings: { selectedProvider: "ollama", autoFallback: true, providers: {} },
-        result: { ok: false, message: "Multi-provider AI aktif di Fase 2." },
-      }) as never,
     setSamsungMode: async () => {},
     openSamsungMagician: async () => {},
     getDashboardSnapshot: async () =>
       ({
-        profile: { activeProfile: { name: "Auto (Rust Core)" }, manualProfile: null, profiles: [] },
+        profile: {
+          activeProfile: { name: "Auto (Rust Core)" },
+          manualProfile: null,
+          profiles: [],
+        },
         context: { activeApp: "", detectedActivity: "Omni Rust Core" },
         safety: { requireApproval: true },
         recentDecisions: [],
@@ -132,24 +146,24 @@ export function installTauriBridgeIfNeeded() {
     toggleScheduledTask: async () => null,
     deleteScheduledTask: async () => ({ removed: 0, remaining: [] }),
     onTaskNotice: () => noopUnsub,
-    getTaskManagerSnapshot: async () =>
-      ({
-        pcManager: {
-          installed: false,
-          serviceRunning: false,
-          appOpen: false,
-          packageFamilyName: null,
-        },
-        topProcesses: [],
-        startupApps: [],
-        tempJunkMb: 0,
-        tempJunkFiles: 0,
-        systemDriveFreeGb: null,
-        systemDriveTotalGb: null,
-        sampledAt: new Date().toISOString(),
-      }),
+    getTaskManagerSnapshot: async () => ({
+      pcManager: {
+        installed: false,
+        serviceRunning: false,
+        appOpen: false,
+        packageFamilyName: null,
+      },
+      topProcesses: [],
+      startupApps: [],
+      tempJunkMb: 0,
+      tempJunkFiles: 0,
+      systemDriveFreeGb: null,
+      systemDriveTotalGb: null,
+      sampledAt: new Date().toISOString(),
+    }),
     listInstalledApps: async () => [],
-    openPcManager: async () => "PC Manager tidak diperlukan lagi di Omni Rust Core.",
+    openPcManager: async () =>
+      "PC Manager tidak diperlukan lagi di Omni Rust Core.",
     runPcBoost: async () => {
       const res = await invoke<MemoryCleanupResult>("free_up_memory");
       return res.message;
@@ -161,18 +175,6 @@ export function installTauriBridgeIfNeeded() {
     onApprovalsChanged: () => noopUnsub,
     markMaintenanceDone: async () =>
       invoke<LaptopHealthReport>("get_laptop_health_report"),
-    detectOllama: async () =>
-      ({
-        running: false,
-        baseUrl: "http://127.0.0.1:11434",
-        models: [],
-      }) as never,
-    startOllama: async () =>
-      ({
-        running: false,
-        baseUrl: "http://127.0.0.1:11434",
-        models: [],
-      }) as never,
     getStartupStatus: async () => ({
       enabled: false,
       mode: "disabled",
