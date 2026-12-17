@@ -536,9 +536,42 @@ fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
     }
 }
 
-/// Strip Windows titlebar/border styles (`WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`),
-/// switch to pure `WS_POPUP`, disable Windows 11 DWM rounded border & backdrop, and clear `ACCENT_POLICY`
-/// so frameless transparency stays 100% clean even when Windhawk `translucent-windows` is active.
+/// Subclass Win32 WndProc to completely block `WM_NCPAINT`, `WM_NCACTIVATE` classic titlebar painting,
+/// `WM_NCCALCSIZE` frame reservation, and `WM_ERASEBKGND` opaque fills, while stripping `WS_CAPTION`
+/// and disabling DWM border/backdrop/AccentBlurBehind (so Windhawk `translucent-windows` & Win32
+/// focus changes NEVER draw any box, border, or classic blue titlebar strip!).
+#[cfg(windows)]
+static ORIG_WNDPROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+#[cfg(windows)]
+unsafe extern "system" fn frameless_transparent_wndproc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, WM_ERASEBKGND, WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCPAINT, WNDPROC,
+    };
+
+    match msg {
+        WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+        WM_NCPAINT => return LRESULT(0),
+        WM_NCACTIVATE => return LRESULT(1),
+        WM_ERASEBKGND => return LRESULT(1),
+        _ => {}
+    }
+
+    let orig = ORIG_WNDPROC.load(Ordering::Relaxed);
+    if orig != 0 {
+        let proc_fn: WNDPROC = Some(std::mem::transmute(orig));
+        CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam)
+    } else {
+        windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
 fn apply_pure_transparent_popup(win: &tauri::WebviewWindow) {
     #[cfg(windows)]
     {
@@ -546,13 +579,14 @@ fn apply_pure_transparent_popup(win: &tauri::WebviewWindow) {
         use windows::core::PCSTR;
         use windows::Win32::Foundation::HWND;
         use windows::Win32::Graphics::Dwm::{
-            DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_BORDER_COLOR,
-            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWINDOWATTRIBUTE,
+            DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
         };
         use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        use windows::Win32::UI::Controls::MARGINS;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            GetWindowLongW, SetWindowLongPtrW, SetWindowLongW, SetWindowPos, GWLP_WNDPROC,
+            GWL_STYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
         };
 
         let Ok(raw) = win.hwnd() else {
@@ -561,6 +595,18 @@ fn apply_pure_transparent_popup(win: &tauri::WebviewWindow) {
         let hwnd = HWND(raw.0);
 
         unsafe {
+            // Install WndProc subclass once to permanently swallow WM_NCACTIVATE/WM_NCPAINT/WM_NCCALCSIZE
+            if ORIG_WNDPROC.load(Ordering::Relaxed) == 0 {
+                let prev = SetWindowLongPtrW(
+                    hwnd,
+                    GWLP_WNDPROC,
+                    frameless_transparent_wndproc as *const () as isize,
+                );
+                if prev != 0 {
+                    ORIG_WNDPROC.store(prev, Ordering::Relaxed);
+                }
+            }
+
             let cur = GetWindowLongW(hwnd, GWL_STYLE) as u32;
             // Remove WS_CAPTION(0x00C00000), WS_THICKFRAME(0x00040000), WS_SYSMENU(0x00080000),
             // WS_MINIMIZEBOX(0x00020000), WS_MAXIMIZEBOX(0x00010000), add WS_POPUP(0x80000000)
@@ -568,6 +614,15 @@ fn apply_pure_transparent_popup(win: &tauri::WebviewWindow) {
             if next != cur {
                 SetWindowLongW(hwnd, GWL_STYLE, next as i32);
             }
+
+            // Extend DWM alpha glass across entire client area (-1 margins)
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
             let no_round: u32 = 1; // DWMWCP_DONOTROUND
             let _ = DwmSetWindowAttribute(
@@ -590,7 +645,6 @@ fn apply_pure_transparent_popup(win: &tauri::WebviewWindow) {
                 &no_backdrop as *const u32 as *const c_void,
                 std::mem::size_of::<u32>() as u32,
             );
-            // Also clear legacy DWMWA_USE_IMMERSIVE_DARK_MODE if set
             let zero: u32 = 0;
             let _ = DwmSetWindowAttribute(
                 hwnd,
