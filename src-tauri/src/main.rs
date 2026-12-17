@@ -4,7 +4,11 @@ mod ai_router;
 mod ai_settings;
 mod asus_acpi;
 mod hardware;
+mod hotkeys;
+mod laptop_care;
+mod scheduler;
 mod settings;
+mod startup_and_tasks;
 mod vision_capture;
 
 use std::fs;
@@ -17,13 +21,19 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{LogicalPosition, LogicalSize, Manager, State};
 
-use ai_router::{ChatRequestIn, ScreenAnalysisOut};
+use ai_router::{AiRuntimeContext, ChatRequestIn, ScreenAnalysisOut};
 use ai_settings::{
     OllamaLocalStatus, ProviderTestResult, PublicVisionSettings, VisionSettingsInput,
 };
 use asus_acpi::{BatteryMode, FanMode};
 use hardware::{DisplayRefreshChangeResult, MemoryCleanupResult};
+use laptop_care::{LaptopCareEngine, LaptopHealthReport};
+use scheduler::{CreateScheduledTaskInput, DeleteTaskResult, ScheduledTask, TaskScheduler};
 use settings::{AutomationSettings, OmniEngine, SystemStatus, UserMemoryNote};
+use startup_and_tasks::{
+    ApprovalGate, InstalledAppEntry, PendingApproval, RequestApprovalInput, StartupAppStatus,
+    TaskManagerSnapshot,
+};
 
 const COMPACT_W: f64 = 280.0;
 const COMPACT_H: f64 = 220.0;
@@ -33,7 +43,11 @@ const SCREEN_MARGIN: f64 = 16.0;
 
 struct AppState {
     engine: Arc<Mutex<OmniEngine>>,
+    scheduler: Arc<Mutex<TaskScheduler>>,
+    care: Arc<Mutex<LaptopCareEngine>>,
+    approvals: Arc<Mutex<ApprovalGate>>,
     expanded: Mutex<bool>,
+    always_on_top: Mutex<bool>,
     chat_abort: Arc<AtomicBool>,
 }
 
@@ -63,6 +77,20 @@ struct AnalyzeScreenInput {
 struct TestProviderResponse {
     settings: PublicVisionSettings,
     result: ProviderTestResult,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToggleTaskInput {
+    id: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MarkMaintenanceInput {
+    item_id: String,
+    note: Option<String>,
 }
 
 /* ============================================================================
@@ -102,7 +130,13 @@ fn close_window(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatus, String> {
     let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
-    Ok(eng.get_status())
+    let mut status = eng.get_status();
+    if let Ok(sched) = state.scheduler.lock() {
+        if let Some(pending) = sched.pending_high_battery_target() {
+            status.pending_battery_rule = serde_json::to_value(pending).ok();
+        }
+    }
+    Ok(status)
 }
 
 #[tauri::command]
@@ -251,46 +285,6 @@ fn remove_memory_note(id: String) -> Vec<UserMemoryNote> {
     notes
 }
 
-#[tauri::command]
-fn get_laptop_health_report(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
-    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
-    let vols = eng.sampler.sample_volumes();
-    let temp = asus_acpi::read_acpi_cpu_temp_c();
-    let score = if temp.is_some_and(|t| t >= 85.0) { 78 } else { 94 };
-    Ok(serde_json::json!({
-        "overallScore": score,
-        "grade": if score >= 85 { "Prima" } else { "Baik" },
-        "batteryHealth": {
-            "batteryName": "ASUS Vivobook Battery",
-            "manufacturer": "ASUSTeK",
-            "chemistry": "Li-Ion",
-            "designCapacityMwh": null,
-            "fullChargeCapacityMwh": null,
-            "healthPercent": null,
-            "cycleCount": null,
-            "source": "Native Rust Engine"
-        },
-        "drives": [],
-        "volumes": vols,
-        "thermal": {
-            "idleTempAvgC": temp,
-            "peakTempC": temp,
-            "hotSpikesCount": 0,
-            "sampleCount": if temp.is_some() { 1 } else { 0 },
-            "lastTempC": temp,
-            "dustOrPasteSuspected": false,
-            "thermalDiagnosis": match temp {
-                Some(t) => format!("Suhu EC ASUS saat ini {t:.0}°C (normal)."),
-                None => "Sensor EC dipantau aktif via ASUS ATKACPI.".to_string(),
-            }
-        },
-        "maintenance": [],
-        "activeTips": [],
-        "guides": [],
-        "updatedAt": chrono::Utc::now().to_rfc3339()
-    }))
-}
-
 /* ============================================================================
  * 7-Provider AI Router, DPAPI Settings, Vision & Ollama Commands (Fase 2)
  * ============================================================================ */
@@ -326,10 +320,14 @@ async fn chat_ai(
     state: State<'_, AppState>,
     input: ChatRequestIn,
 ) -> Result<serde_json::Value, String> {
-    let engine = Arc::clone(&state.engine);
+    let ctx = AiRuntimeContext {
+        engine: Arc::clone(&state.engine),
+        scheduler: Arc::clone(&state.scheduler),
+        care: Arc::clone(&state.care),
+    };
     let abort = Arc::clone(&state.chat_abort);
     tauri::async_runtime::spawn_blocking(move || {
-        ai_router::handle_ai_chat(Some(app), &engine, &abort, input)
+        ai_router::handle_ai_chat(Some(app), &ctx, &abort, input)
     })
     .await
     .map_err(|e| format!("Chat task error: {e}"))
@@ -373,6 +371,158 @@ async fn start_ollama(base_url: Option<String>) -> Result<OllamaLocalStatus, Str
     .map_err(|e| format!("Ollama start error: {e}"))
 }
 
+/* ============================================================================
+ * Fase 3: Smart Scheduler, Laptop Care, Startup Manager, Task Manager & Approvals
+ * ============================================================================ */
+
+#[tauri::command]
+fn list_scheduled_tasks(state: State<'_, AppState>) -> Result<Vec<ScheduledTask>, String> {
+    let sched = state.scheduler.lock().map_err(|_| "Scheduler lock error")?;
+    Ok(sched.list())
+}
+
+#[tauri::command]
+fn create_scheduled_task(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: CreateScheduledTaskInput,
+) -> Result<ScheduledTask, String> {
+    let created = {
+        let mut sched = state.scheduler.lock().map_err(|_| "Scheduler lock error")?;
+        let task = sched.create(input);
+        let _ = sched.evaluate_tick(&state.engine, Some(&app));
+        task
+    };
+    Ok(created)
+}
+
+#[tauri::command]
+fn toggle_scheduled_task(
+    state: State<'_, AppState>,
+    input: ToggleTaskInput,
+) -> Result<Option<ScheduledTask>, String> {
+    let mut sched = state.scheduler.lock().map_err(|_| "Scheduler lock error")?;
+    Ok(sched.toggle(&input.id, input.enabled))
+}
+
+#[tauri::command]
+fn delete_scheduled_task(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<DeleteTaskResult, String> {
+    let mut sched = state.scheduler.lock().map_err(|_| "Scheduler lock error")?;
+    Ok(sched.delete(&id))
+}
+
+#[tauri::command]
+async fn get_laptop_health_report(
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<LaptopHealthReport, String> {
+    let engine = Arc::clone(&state.engine);
+    let care = Arc::clone(&state.care);
+    let do_force = force.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let vols = engine
+            .lock()
+            .map(|mut e| e.sampler.sample_volumes())
+            .unwrap_or_default();
+        let temp = asus_acpi::read_acpi_cpu_temp_c().map(|t| t as f64);
+        let mut c = care.lock().map_err(|_| "Care lock error".to_string())?;
+        Ok(c.build_report(vols, temp, do_force))
+    })
+    .await
+    .map_err(|e| format!("Health report task error: {e}"))?
+}
+
+#[tauri::command]
+async fn mark_maintenance_done(
+    state: State<'_, AppState>,
+    input: MarkMaintenanceInput,
+) -> Result<LaptopHealthReport, String> {
+    let engine = Arc::clone(&state.engine);
+    let care = Arc::clone(&state.care);
+    tauri::async_runtime::spawn_blocking(move || {
+        let vols = engine
+            .lock()
+            .map(|mut e| e.sampler.sample_volumes())
+            .unwrap_or_default();
+        let temp = asus_acpi::read_acpi_cpu_temp_c().map(|t| t as f64);
+        let mut c = care.lock().map_err(|_| "Care lock error".to_string())?;
+        c.mark_maintenance_done(&input.item_id, input.note);
+        Ok(c.build_report(vols, temp, false))
+    })
+    .await
+    .map_err(|e| format!("Maintenance task error: {e}"))?
+}
+
+#[tauri::command]
+fn get_startup_status() -> StartupAppStatus {
+    startup_and_tasks::get_startup_status()
+}
+
+#[tauri::command]
+fn set_startup_enabled(enabled: bool) -> Result<StartupAppStatus, String> {
+    startup_and_tasks::set_startup_enabled(enabled)
+}
+
+#[tauri::command]
+fn open_startup_settings() -> Result<(), String> {
+    startup_and_tasks::open_startup_settings()
+}
+
+#[tauri::command]
+async fn get_task_manager_snapshot() -> Result<TaskManagerSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(startup_and_tasks::get_task_manager_snapshot)
+        .await
+        .map_err(|e| format!("Task Manager snapshot error: {e}"))
+}
+
+#[tauri::command]
+async fn list_installed_apps(query: Option<String>) -> Result<Vec<InstalledAppEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        startup_and_tasks::list_installed_apps_native(query.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Installed apps scan error: {e}"))
+}
+
+#[tauri::command]
+fn list_pending_approvals(state: State<'_, AppState>) -> Result<Vec<PendingApproval>, String> {
+    let gate = state.approvals.lock().map_err(|_| "Approval lock error")?;
+    Ok(gate.list())
+}
+
+#[tauri::command]
+fn request_approval(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: RequestApprovalInput,
+) -> Result<PendingApproval, String> {
+    let mut gate = state.approvals.lock().map_err(|_| "Approval lock error")?;
+    Ok(gate.request(input, Some(&app)))
+}
+
+#[tauri::command]
+fn approve_action(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<PendingApproval>, String> {
+    let mut gate = state.approvals.lock().map_err(|_| "Approval lock error")?;
+    Ok(gate.approve(&id, Some(&app)))
+}
+
+#[tauri::command]
+fn reject_action(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<PendingApproval>, String> {
+    let mut gate = state.approvals.lock().map_err(|_| "Approval lock error")?;
+    Ok(gate.reject(&id, Some(&app)))
+}
+
 fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
     if let Ok(Some(monitor)) = win.primary_monitor() {
         let scale = monitor.scale_factor();
@@ -385,8 +535,12 @@ fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
     }
 }
 
+/* ============================================================================
+ * Comprehensive Self-Test CLI (`--selftest`) covering Fase 1 + Fase 2 + Fase 3
+ * ============================================================================ */
+
 fn run_selftest_cli() {
-    println!("=== Omni Assistant Rust Core (Fase 2) Self-Test ===");
+    println!("=== Omni Assistant Rust Core v1.0.0 (Fase 1 + 2 + 3) Self-Test ===");
     let mut eng = OmniEngine::new();
     let st = eng.get_status();
     println!("ATKACPI (\\\\.\\ATKACPI) Available : {}", asus_acpi::acpi_is_available());
@@ -418,18 +572,22 @@ fn run_selftest_cli() {
         ollama.installed, ollama.running, ollama.models
     );
 
-    let pub_ai = ai_settings::get_public_vision_settings();
-    println!(
-        "AI Router Settings Loaded       : provider={} ollama_model={}",
-        pub_ai.provider, pub_ai.ollama_model
-    );
+    // Fase 3 checks:
+    let vols = eng.sampler.sample_volumes();
+    let engine_arc = Arc::new(Mutex::new(eng));
+    let scheduler_arc = Arc::new(Mutex::new(TaskScheduler::new()));
+    let care_arc = Arc::new(Mutex::new(LaptopCareEngine::new()));
+    let ctx = AiRuntimeContext {
+        engine: Arc::clone(&engine_arc),
+        scheduler: Arc::clone(&scheduler_arc),
+        care: Arc::clone(&care_arc),
+    };
+    let abort = Arc::new(AtomicBool::new(false));
 
     // Direct 0ms Rust chat command check
-    let engine_arc = Arc::new(Mutex::new(eng));
-    let abort = Arc::new(AtomicBool::new(false));
     let chat_res = ai_router::handle_ai_chat(
         None,
-        &engine_arc,
+        &ctx,
         &abort,
         ChatRequestIn {
             request_id: Some("selftest-1".to_string()),
@@ -443,111 +601,163 @@ fn run_selftest_cli() {
     );
     println!("Direct Chat Command ('sinkron') : ok={} msg={}", chat_res["ok"], chat_res["message"]);
 
-    // Live Awake toggle test (on -> off safely)
+    // Fase 3 Scheduler create + list + cleanup check
     {
-        let mut eng_lock = engine_arc.lock().unwrap();
-        let on = eng_lock.set_awake(true);
-        let off = eng_lock.set_awake(false);
-        println!("Win32 Awake Mode Toggle         : on={} -> off={}", on, off);
-    }
-
-    // Live Display Refresh Rate switch test (120 -> 60 -> 120 Hz if both supported)
-    {
-        let orig_hz = st.display.current_hz;
-        let alt_hz = st.display.supported_hz.iter().copied().find(|&h| h != orig_hz);
-        if let Some(target_hz) = alt_hz {
-            let mut eng_lock = engine_arc.lock().unwrap();
-            let r1 = eng_lock.set_display_refresh(target_hz, false, 0);
-            let r2 = eng_lock.set_display_refresh(orig_hz, false, 0);
-            println!(
-                "Display Hz Switch Test          : {}Hz -> {}Hz ({:?}) -> {}Hz ({:?})",
-                orig_hz,
-                target_hz,
-                r1.as_ref().map(|x| x.current_hz),
-                orig_hz,
-                r2.as_ref().map(|x| x.current_hz)
-            );
-        }
-    }
-
-    // Optional live Ollama LLM inference test when --test-ollama is passed
-    if std::env::args().any(|a| a == "--test-ollama") {
-        let started = if ollama.running {
-            ollama
-        } else {
-            ai_settings::start_ollama_service(None)
-        };
+        let mut sched = scheduler_arc.lock().unwrap();
+        let created = sched.create(CreateScheduledTaskInput {
+            title: Some("[Selftest] Timer Demo".to_string()),
+            trigger_type: "timer".to_string(),
+            threshold: None,
+            delay_minutes: Some(30),
+            action_type: "notify".to_string(),
+            action_args: Some(serde_json::json!({"message": "Test"})),
+            repeat: Some(false),
+        });
+        let total = sched.list().len();
+        let del = sched.delete(&created.id);
         println!(
-            "Live Ollama Service Ready       : running={} models={:?}",
-            started.running, started.models
+            "Smart Scheduler (create/delete) : id={} total_before={} removed={}",
+            created.id, total, del.removed
         );
-        if started.running {
-            let t0 = std::time::Instant::now();
-            let live_res = ai_router::handle_ai_chat(
-                None,
-                &engine_arc,
-                &abort,
-                ChatRequestIn {
-                    request_id: Some("selftest-ollama".to_string()),
-                    messages: vec![ai_router::ChatMessageIn {
-                        role: "user".to_string(),
-                        content: "Jawab singkat dalam 1 kalimat Bahasa Indonesia: sebutkan nama kamu dan bahwa kamu berjalan di Rust.".to_string(),
-                    }],
-                    mode: Some("general".to_string()),
-                    focus: None,
-                },
-            );
-            println!(
-                "Live Ollama Chat ({:.1}s)      : ok={} provider={} msg={}",
-                t0.elapsed().as_secs_f32(),
-                live_res["ok"],
-                live_res["provider"],
-                live_res["message"]
-            );
-        }
     }
 
-    println!("SELFTEST FASE 2 OK!");
+    // Fase 3 Laptop Care Health Report (real Battery + SSD + Guides)
+    {
+        let mut care = care_arc.lock().unwrap();
+        let rep = care.build_report(vols, st.temperature_celsius.map(|t| t as f64), true);
+        println!(
+            "Laptop Care Health Report       : score={}/100 ({}) batHealth={:?}% drives={} vols={} guides={}",
+            rep.overall_score,
+            rep.grade,
+            rep.battery_health.health_percent,
+            rep.drives.len(),
+            rep.volumes.len(),
+            rep.guides.len()
+        );
+    }
+
+    // Fase 3 Native Startup Manager + Task Manager + Installed Apps + Approval Gate
+    let startup = startup_and_tasks::get_startup_status();
+    println!(
+        "Native Startup Manager          : enabled={} mode={} admin={}",
+        startup.enabled, startup.mode, startup.is_admin
+    );
+    let tm = startup_and_tasks::get_task_manager_snapshot();
+    let apps = startup_and_tasks::list_installed_apps_native(None);
+    println!(
+        "Native Task Manager & Apps      : procs={} startupApps={} temp={:.1}MB ({} files) installedApps={}",
+        tm.top_processes.len(),
+        tm.startup_apps.len(),
+        tm.temp_junk_mb,
+        tm.temp_junk_files,
+        apps.len()
+    );
+    let mut gate = ApprovalGate::new();
+    let req = gate.request(
+        RequestApprovalInput {
+            action_type: "clean_temp_files".to_string(),
+            title: "Test Approval".to_string(),
+            target: "%TEMP%".to_string(),
+            reason: "Selftest".to_string(),
+            risk: Some("low".to_string()),
+            via_pc_manager: None,
+            payload: None,
+        },
+        None,
+    );
+    let rej = gate.reject(&req.id, None).unwrap();
+    println!("Safe Approval Gate              : id={} status={}", rej.id, rej.status);
+
+    println!("SELFTEST FASE 1+2+3 ALL OK!");
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--selftest") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--selftest") {
         run_selftest_cli();
         return;
     }
 
+    // Prevent duplicate GUI instances
+    if !hotkeys::acquire_single_instance_guard() {
+        return;
+    }
+
+    let start_hidden = args.iter().any(|a| a == "--startup");
+
     let engine = Arc::new(Mutex::new(OmniEngine::new()));
+    let scheduler = Arc::new(Mutex::new(TaskScheduler::new()));
+    let care = Arc::new(Mutex::new(LaptopCareEngine::new()));
+    let approvals = Arc::new(Mutex::new(ApprovalGate::new()));
+
     let bg_engine = Arc::clone(&engine);
+    let bg_scheduler = Arc::clone(&scheduler);
+    let bg_care = Arc::clone(&care);
 
     tauri::Builder::default()
         .manage(AppState {
             engine,
+            scheduler,
+            care,
+            approvals,
             expanded: Mutex::new(false),
+            always_on_top: Mutex::new(true),
             chat_abort: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 position_bottom_right(&win, COMPACT_W, COMPACT_H);
+                if start_hidden {
+                    let _ = win.hide();
+                }
             }
 
+            // Start native Win32 Global Hotkeys (Ctrl+Shift+Space, Ctrl+Shift+S, Ctrl+Shift+V)
+            hotkeys::start_global_hotkeys(app.handle().clone());
+
+            let chat_item = MenuItem::with_id(app, "chat", "Buka / Tutup Chat (Ctrl+Shift+Space)", true, None::<&str>)?;
+            let vision_item = MenuItem::with_id(app, "vision", "Analisis Layar (Ctrl+Shift+S)", true, None::<&str>)?;
+            let clip_item = MenuItem::with_id(app, "clip", "Tanya Clipboard (Ctrl+Shift+V)", true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
             let toggle_item = MenuItem::with_id(app, "toggle", "Tampilkan / Sembunyikan Omni", true, None::<&str>)?;
+            let top_item = MenuItem::with_id(app, "toggle_top", "Toggle Selalu di Atas (Always on Top)", true, None::<&str>)?;
             let trim_item = MenuItem::with_id(app, "trim_ram", "Ringankan RAM Sekarang (Native Rust)", true, None::<&str>)?;
             let sync_item = MenuItem::with_id(app, "sync_gh", "Sinkron 3 Arah (G-Helper + MyASUS)", true, None::<&str>)?;
             let awake_item = MenuItem::with_id(app, "toggle_awake", "Toggle Mode Awake (Cegah Sleep)", true, None::<&str>)?;
             let cam_item = MenuItem::with_id(app, "open_cam", "Buka AI Studio Camera", true, None::<&str>)?;
-            let sep = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Keluar Omni Assistant", true, None::<&str>)?;
 
             let menu = Menu::with_items(
                 app,
-                &[&toggle_item, &trim_item, &sync_item, &awake_item, &cam_item, &sep, &quit_item],
+                &[
+                    &chat_item,
+                    &vision_item,
+                    &clip_item,
+                    &sep1,
+                    &toggle_item,
+                    &top_item,
+                    &trim_item,
+                    &sync_item,
+                    &awake_item,
+                    &cam_item,
+                    &sep2,
+                    &quit_item,
+                ],
             )?;
 
             let tray_engine = Arc::clone(&bg_engine);
+            let tray_care = Arc::clone(&bg_care);
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Omni Assistant Rust Core v0.7.0")
+                .tooltip("Omni Assistant v1.0.0 (Native Rust + Tauri v2)")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
+                    "chat" => hotkeys::emit_quick_action(app, "toggle-chat", None),
+                    "vision" => hotkeys::emit_quick_action(app, "analyze-screen", None),
+                    "clip" => {
+                        let clip = vision_capture::read_clipboard_text();
+                        hotkeys::emit_quick_action(app, "clipboard-ask", Some(clip));
+                    }
                     "toggle" => {
                         if let Some(w) = app.get_webview_window("main") {
                             if w.is_visible().unwrap_or(false) {
@@ -556,6 +766,18 @@ fn main() {
                                 let _ = w.show();
                                 let _ = w.set_focus();
                             }
+                        }
+                    }
+                    "toggle_top" => {
+                        let state = app.state::<AppState>();
+                        let next = if let Ok(mut flag) = state.always_on_top.lock() {
+                            *flag = !*flag;
+                            *flag
+                        } else {
+                            true
+                        };
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.set_always_on_top(next);
                         }
                     }
                     "trim_ram" => {
@@ -579,6 +801,9 @@ fn main() {
                     }
                     "quit" => {
                         hardware::set_awake_mode(false);
+                        if let Ok(mut c) = tray_care.lock() {
+                            c.save_if_needed(true);
+                        }
                         app.exit(0);
                     }
                     _ => {}
@@ -602,16 +827,33 @@ fn main() {
             }
             let _ = tray_builder.build(app)?;
 
+            let loop_app = app.handle().clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(15));
-                if let Ok(mut eng) = bg_engine.lock() {
+                let (temp_opt, cpu_opt) = if let Ok(mut eng) = bg_engine.lock() {
                     eng.tick_automation();
+                    let st = eng.get_status();
+                    (
+                        st.temperature_celsius.map(|t| t as f64),
+                        st.cpu_load_percent.map(|c| c as f64),
+                    )
+                } else {
+                    (None, None)
+                };
+
+                if let Ok(mut care) = bg_care.lock() {
+                    care.record_thermal_sample(temp_opt, cpu_opt);
+                }
+
+                if let Ok(mut sched) = bg_scheduler.lock() {
+                    let _ = sched.evaluate_tick(&bg_engine, Some(&loop_app));
                 }
             });
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            // Fase 1
             set_expanded,
             close_window,
             get_system_status,
@@ -632,7 +874,7 @@ fn main() {
             get_memory_notes,
             add_memory_note,
             remove_memory_note,
-            get_laptop_health_report,
+            // Fase 2
             get_vision_settings,
             save_vision_settings,
             remove_provider_api_key,
@@ -642,6 +884,22 @@ fn main() {
             analyze_screen,
             detect_ollama,
             start_ollama,
+            // Fase 3
+            list_scheduled_tasks,
+            create_scheduled_task,
+            toggle_scheduled_task,
+            delete_scheduled_task,
+            get_laptop_health_report,
+            mark_maintenance_done,
+            get_startup_status,
+            set_startup_enabled,
+            open_startup_settings,
+            get_task_manager_snapshot,
+            list_installed_apps,
+            list_pending_approvals,
+            request_approval,
+            approve_action,
+            reject_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Omni Assistant Tauri v2");

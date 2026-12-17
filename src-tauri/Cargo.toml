@@ -1,6 +1,6 @@
 [package]
 name = "omni-assistant-rust"
-version = "0.7.0"
+version = "1.0.0"
 description = "Omni Assistant — Ultra-Lightweight Native Rust + Tauri v2 Desktop AI & ASUS Hardware Manager"
 authors = ["Nurdiansyah Pratama"]
 edition = "2021"
@@ -30,7 +30,9 @@ windows = { version = "0.61", features = [
     "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
     "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

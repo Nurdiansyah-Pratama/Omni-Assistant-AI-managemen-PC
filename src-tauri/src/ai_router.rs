@@ -15,8 +15,18 @@ use crate::ai_settings::{
     self, ProviderConnectionStatus, ProviderTestResult, ResolvedAiSettings,
 };
 use crate::asus_acpi::{self, BatteryMode, FanMode};
+use crate::laptop_care::LaptopCareEngine;
+use crate::scheduler::{self, CreateScheduledTaskInput, TaskScheduler};
 use crate::settings::{self, OmniEngine, UserMemoryNote};
+use crate::startup_and_tasks;
 use crate::vision_capture;
+
+#[derive(Clone)]
+pub struct AiRuntimeContext {
+    pub engine: Arc<Mutex<OmniEngine>>,
+    pub scheduler: Arc<Mutex<TaskScheduler>>,
+    pub care: Arc<Mutex<LaptopCareEngine>>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -257,6 +267,13 @@ fn build_system_prompt(
          - save_memory_note: {\"note\":\"...\"}\n\
          - list_memory_notes: {}\n\
          - analyze_screen: {\"mode\":\"general\"|\"coding\"|\"design\",\"focus\":\"opsional\"}\n\
+         - create_scheduled_task: {\"triggerType\":\"battery_gte\"|\"battery_lte\"|\"ram_gte\"|\"cpu_temp_gte\"|\"timer\",\"threshold\":100,\"delayMinutes\":60,\"actionType\":\"set_battery_mode\"|\"set_fan_mode\"|\"free_memory_safe\"|\"notify\",\"actionArgs\":{\"mode\":\"balanced\"}}\n\
+         - list_scheduled_tasks: {}\n\
+         - delete_scheduled_task: {\"id\":\"task-id atau all\"}\n\
+         - get_laptop_health: {}\n\
+         - record_maintenance_done: {\"itemId\":\"fan_cleaning\"|\"thermal_paste\"|\"battery_care\"|\"storage_cleanup\"|\"system_updates\"}\n\
+         - inspect_task_manager: {}\n\
+         - set_windows_startup: {\"enabled\":true|false}\n\
          Jika tidak perlu tool, jawab langsung dalam Bahasa Indonesia."
     };
 
@@ -287,11 +304,12 @@ fn should_attach_tools_for_ollama(user_text: &str) -> bool {
 }
 
 fn execute_local_tool(
-    engine: &Arc<Mutex<OmniEngine>>,
+    ctx: &AiRuntimeContext,
     name: &str,
     args: &Value,
     settings: &ResolvedAiSettings,
 ) -> (ExecutedToolAction, String) {
+    let engine = &ctx.engine;
     match name {
         "get_system_status" => {
             let summary = build_live_context(engine);
@@ -522,6 +540,107 @@ fn execute_local_tool(
                 ),
             }
         }
+        "create_scheduled_task" => {
+            let input = CreateScheduledTaskInput {
+                title: args["title"].as_str().map(str::to_string),
+                trigger_type: args["triggerType"].as_str().unwrap_or("timer").to_string(),
+                threshold: args["threshold"].as_f64(),
+                delay_minutes: args["delayMinutes"].as_u64().map(|v| v as u32),
+                action_type: args["actionType"].as_str().unwrap_or("notify").to_string(),
+                action_args: Some(args["actionArgs"].clone()),
+                repeat: args["repeat"].as_bool(),
+            };
+            if let Ok(mut sched) = ctx.scheduler.lock() {
+                let created = sched.create(input);
+                let msg = format!("Tugas otomatis dibuat: {} (status: {}).", created.title, created.status);
+                (ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true }, msg)
+            } else {
+                (ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false }, "Gagal menyimpan tugas.".to_string())
+            }
+        }
+        "list_scheduled_tasks" => {
+            if let Ok(sched) = ctx.scheduler.lock() {
+                let list = sched.list();
+                let text = if list.is_empty() {
+                    "Belum ada tugas terjadwal aktif.".to_string()
+                } else {
+                    list.iter()
+                        .take(10)
+                        .map(|t| format!("- [{}] {} ({})", t.status, t.title, t.id))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                (ExecutedToolAction { tool: name.to_string(), summary: format!("{} tugas", list.len()), ok: true }, text)
+            } else {
+                (ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false }, "Gagal membaca jadwal.".to_string())
+            }
+        }
+        "delete_scheduled_task" => {
+            let id = args["id"].as_str().unwrap_or("all");
+            if let Ok(mut sched) = ctx.scheduler.lock() {
+                let res = sched.delete(id);
+                let msg = format!("Dihapus {} tugas terjadwal (tersisa {}).", res.removed, res.remaining.len());
+                (ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true }, msg)
+            } else {
+                (ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false }, "Gagal menghapus jadwal.".to_string())
+            }
+        }
+        "get_laptop_health" => {
+            let (vols, temp) = if let Ok(mut eng) = engine.lock() {
+                (eng.sampler.sample_volumes(), asus_acpi::read_acpi_cpu_temp_c())
+            } else {
+                (Vec::new(), None)
+            };
+            if let Ok(mut care) = ctx.care.lock() {
+                let rep = care.build_report(vols, temp.map(|t| t as f64), false);
+                let bat_txt = match rep.battery_health.health_percent {
+                    Some(p) => format!("{p}% ({} / {} mWh)", rep.battery_health.full_charge_capacity_mwh.unwrap_or(0), rep.battery_health.design_capacity_mwh.unwrap_or(0)),
+                    None => "Tidak terbaca".to_string(),
+                };
+                let summary = format!(
+                    "Skor Kesehatan Laptop: {}/100 ({})\nBaterai: {}\nTermal: {}",
+                    rep.overall_score, rep.grade, bat_txt, rep.thermal.thermal_diagnosis
+                );
+                (ExecutedToolAction { tool: name.to_string(), summary: format!("Skor {}/100 ({})", rep.overall_score, rep.grade), ok: true }, summary)
+            } else {
+                (ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false }, "Gagal membaca laporan kesehatan.".to_string())
+            }
+        }
+        "record_maintenance_done" => {
+            let item_id = args["itemId"].as_str().unwrap_or("fan_cleaning");
+            let note = args["note"].as_str().map(str::to_string);
+            if let Ok(mut care) = ctx.care.lock() {
+                care.mark_maintenance_done(item_id, note);
+                let msg = format!("Perawatan '{item_id}' berhasil dicatat selesai hari ini.");
+                (ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true }, msg)
+            } else {
+                (ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false }, "Gagal mencatat perawatan.".to_string())
+            }
+        }
+        "inspect_task_manager" => {
+            let snap = startup_and_tasks::get_task_manager_snapshot();
+            let top5: Vec<String> = snap
+                .top_processes
+                .iter()
+                .take(5)
+                .map(|p| format!("{} ({} MB, PID {})", p.name, p.memory_mb, p.pid))
+                .collect();
+            let msg = format!(
+                "Top 5 proses RAM:\n- {}\nSampah %TEMP%: {:.1} MB ({} file)\nStartup apps terdeteksi: {}",
+                top5.join("\n- "),
+                snap.temp_junk_mb,
+                snap.temp_junk_files,
+                snap.startup_apps.len()
+            );
+            (ExecutedToolAction { tool: name.to_string(), summary: format!("{} proses & {:.1} MB temp", snap.top_processes.len(), snap.temp_junk_mb), ok: true }, msg)
+        }
+        "set_windows_startup" => {
+            let enabled = args["enabled"].as_bool().unwrap_or(true);
+            match startup_and_tasks::set_startup_enabled(enabled) {
+                Ok(st) => (ExecutedToolAction { tool: name.to_string(), summary: st.message.clone(), ok: true }, st.message),
+                Err(e) => (ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false }, e),
+            }
+        }
         _ => (
             ExecutedToolAction {
                 tool: name.to_string(),
@@ -535,7 +654,7 @@ fn execute_local_tool(
 
 /// Instant 0ms natural Bahasa Indonesia system commands (works offline & online before touching LLMs).
 fn try_direct_local_command(
-    engine: &Arc<Mutex<OmniEngine>>,
+    ctx: &AiRuntimeContext,
     user_text: &str,
     settings: &ResolvedAiSettings,
 ) -> Option<(String, Vec<ExecutedToolAction>)> {
@@ -545,21 +664,48 @@ fn try_direct_local_command(
     }
     let low = trimmed.to_ascii_lowercase();
 
+    // Natural conditional scheduler commands ("kalau baterai 100% biarkan 1 jam lalu pindah ke balanced mode", "ingatkan 30 menit lagi ...")
+    if let Some(sched_input) = scheduler::try_parse_natural_schedule_command(trimmed) {
+        if let Ok(mut sched) = ctx.scheduler.lock() {
+            let task = sched.create(sched_input);
+            let act = ExecutedToolAction {
+                tool: "create_scheduled_task".to_string(),
+                summary: task.title.clone(),
+                ok: true,
+            };
+            return Some((
+                format!(
+                    "⏰ **Tugas Otomatis Terjadwal!**\n- **Aturan:** {}\n- **Status:** `{}` (dipantau otomatis setiap 15 detik oleh Omni Rust Core)\n- Buka panel **PC → Smart Scheduler** untuk melihat, jeda, atau menghapus.",
+                    task.title, task.status
+                ),
+                vec![act],
+            ));
+        }
+    }
+
     // Slash commands
     if low == "/ram" {
-        let (act, out) = execute_local_tool(engine, "free_memory_safe", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "free_memory_safe", &json!({}), settings);
         return Some((format!("**Pembersihan RAM Selesai**\n{out}"), vec![act]));
     }
+    if low == "/health" || low == "/kesehatan" {
+        let (act, out) = execute_local_tool(ctx, "get_laptop_health", &json!({}), settings);
+        return Some((format!("### 🩺 Laporan Kesehatan Laptop\n{out}"), vec![act]));
+    }
+    if low == "/jadwal" || low == "/tasks" {
+        let (act, out) = execute_local_tool(ctx, "list_scheduled_tasks", &json!({}), settings);
+        return Some((format!("### ⏰ Smart Scheduler\n{out}"), vec![act]));
+    }
     if low == "/otomatis" || low == "/auto-reset" {
-        let (act, out) = execute_local_tool(engine, "restore_auto_control", &json!({"target":"all"}), settings);
+        let (act, out) = execute_local_tool(ctx, "restore_auto_control", &json!({"target":"all"}), settings);
         return Some((out, vec![act]));
     }
     if low == "/clipboard" {
-        let (act, out) = execute_local_tool(engine, "read_clipboard", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "read_clipboard", &json!({}), settings);
         return Some((format!("### Isi Clipboard\n```text\n{out}\n```"), vec![act]));
     }
     if low == "/notes" {
-        let (act, out) = execute_local_tool(engine, "list_memory_notes", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "list_memory_notes", &json!({}), settings);
         return Some((format!("### Catatan Tersimpan\n{out}"), vec![act]));
     }
 
@@ -571,37 +717,41 @@ fn try_direct_local_command(
     }
 
     if (low.contains("balik") || low.contains("kembali")) && (low.contains("otomatis") || low.contains("auto")) {
-        let (act, out) = execute_local_tool(engine, "restore_auto_control", &json!({"target":"all"}), settings);
+        let (act, out) = execute_local_tool(ctx, "restore_auto_control", &json!({"target":"all"}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
     }
     if low.contains("ringankan ram") || low.contains("bersihkan ram") || low.contains("bersihin ram") {
-        let (act, out) = execute_local_tool(engine, "free_memory_safe", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "free_memory_safe", &json!({}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
     }
     if (low.contains("60 hz") || low.contains("60hz")) && (low.contains("layar") || low.contains("refresh") || low.contains("ubah") || low.contains("ganti") || low.contains("pindah")) {
-        let (act, out) = execute_local_tool(engine, "set_display_refresh_rate", &json!({"hz":60}), settings);
+        let (act, out) = execute_local_tool(ctx, "set_display_refresh_rate", &json!({"hz":60}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
     }
     if (low.contains("120 hz") || low.contains("120hz")) && (low.contains("layar") || low.contains("refresh") || low.contains("ubah") || low.contains("ganti") || low.contains("pindah")) {
-        let (act, out) = execute_local_tool(engine, "set_display_refresh_rate", &json!({"hz":120}), settings);
+        let (act, out) = execute_local_tool(ctx, "set_display_refresh_rate", &json!({"hz":120}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
     }
     if (low.contains("sinkron") || low.contains("sync")) && (low.contains("ghelper") || low.contains("g-helper")) {
-        let (act, out) = execute_local_tool(engine, "sync_ghelper", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "sync_ghelper", &json!({}), settings);
         return Some((out, vec![act]));
     }
     if (low.contains("buka") || low.contains("jalankan") || low.contains("nyalakan")) && (low.contains("ai studio") || low.contains("kamera studio") || low.contains("ai camera")) {
-        let (act, out) = execute_local_tool(engine, "open_ai_studio_camera", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "open_ai_studio_camera", &json!({}), settings);
         return Some((out, vec![act]));
     }
     if (low.contains("buka") || low.contains("open")) && (low.contains("ghelper") || low.contains("g-helper")) {
-        let (act, out) = execute_local_tool(engine, "open_ghelper", &json!({}), settings);
+        let (act, out) = execute_local_tool(ctx, "open_ghelper", &json!({}), settings);
         return Some((out, vec![act]));
     }
     if low.contains("awake") || low.contains("jangan sleep") || low.contains("cegah sleep") {
         let enabled = !(low.contains("mati") || low.contains("off") || low.contains("nonaktif"));
-        let (act, out) = execute_local_tool(engine, "set_awake_mode", &json!({"enabled": enabled}), settings);
+        let (act, out) = execute_local_tool(ctx, "set_awake_mode", &json!({"enabled": enabled}), settings);
         return Some((out, vec![act]));
+    }
+    if low.contains("cek kesehatan laptop") || low.contains("kesehatan baterai") || low.contains("laporan kesehatan") {
+        let (act, out) = execute_local_tool(ctx, "get_laptop_health", &json!({}), settings);
+        return Some((format!("### 🩺 Kesehatan Laptop\n{out}"), vec![act]));
     }
 
     None
@@ -1078,10 +1228,11 @@ fn candidate_provider_order(settings: &ResolvedAiSettings, vision_only: bool) ->
 /// Main Chat entry point returning exact `ChatResponse` schema expected by React `ChatPanel`.
 pub fn handle_ai_chat(
     app: Option<tauri::AppHandle>,
-    engine: &Arc<Mutex<OmniEngine>>,
+    ctx: &AiRuntimeContext,
     abort: &Arc<AtomicBool>,
     req: ChatRequestIn,
 ) -> Value {
+    let engine = &ctx.engine;
     abort.store(false, Ordering::Relaxed);
     let t0 = Instant::now();
     let req_id = req
@@ -1110,8 +1261,8 @@ pub fn handle_ai_chat(
 
     let resolved = ai_settings::load_resolved_settings();
 
-    // 1. Zero-latency native Rust direct commands (fan, battery, 60/120 Hz, RAM, G-Helper, AI Camera, Awake)
-    if let Some((direct_reply, actions)) = try_direct_local_command(engine, &last_user_text, &resolved) {
+    // 1. Zero-latency native Rust direct commands (fan, battery, 60/120 Hz, RAM, G-Helper, AI Camera, Awake, Scheduler, Laptop Health)
+    if let Some((direct_reply, actions)) = try_direct_local_command(ctx, &last_user_text, &resolved) {
         for act in &actions {
             emit_stream(
                 &app,
@@ -1164,12 +1315,31 @@ pub fn handle_ai_chat(
             });
         }
 
-        // Skip Ollama quickly if server isn't responding on port 11434
+        // Auto-wake local Ollama if it is the last/only candidate and installed locally
         if provider == "ollama"
             && ai_settings::fetch_live_ollama_tags(&resolved.prefs.ollama_base_url).is_none()
         {
-            last_error_msg = "Ollama lokal belum berjalan di port 11434.".to_string();
-            continue;
+            let is_last = idx + 1 == candidates.len();
+            if is_last && ai_settings::find_ollama_binary().is_some() {
+                emit_stream(
+                    &app,
+                    ChatStreamEventOut {
+                        request_id: req_id.clone(),
+                        event_type: "status".to_string(),
+                        delta: None,
+                        status: Some("Menyalakan server Ollama lokal otomatis...".to_string()),
+                        action: None,
+                    },
+                );
+                let woke = ai_settings::start_ollama_service(Some(&resolved.prefs.ollama_base_url));
+                if !woke.running {
+                    last_error_msg = "Ollama lokal gagal dinyalakan di port 11434.".to_string();
+                    continue;
+                }
+            } else {
+                last_error_msg = "Ollama lokal belum berjalan di port 11434.".to_string();
+                continue;
+            }
         }
 
         let enable_tools = resolved.prefs.agentic_tools_enabled
@@ -1218,7 +1388,7 @@ pub fn handle_ai_chat(
                                 action: None,
                             },
                         );
-                        let (act, tool_out) = execute_local_tool(engine, &tool_name, &tool_args, &resolved);
+                        let (act, tool_out) = execute_local_tool(ctx, &tool_name, &tool_args, &resolved);
                         emit_stream(
                             &app,
                             ChatStreamEventOut {
