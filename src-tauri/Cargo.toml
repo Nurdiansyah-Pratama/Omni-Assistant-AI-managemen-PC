@@ -1,6 +1,6 @@
 [package]
 name = "omni-assistant-rust"
-version = "1.0.0"
+version = "1.0.2"
 description = "Omni Assistant — Ultra-Lightweight Native Rust + Tauri v2 Desktop AI & ASUS Hardware Manager"
 authors = ["Nurdiansyah Pratama"]
 edition = "2021"
@@ -25,12 +25,14 @@ ureq = { version = "2.12", default-features = false, features = ["json", "native
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_DataExchange",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",

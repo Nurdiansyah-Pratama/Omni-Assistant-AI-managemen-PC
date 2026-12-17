@@ -1,6 +1,6 @@
 {
   "name": "omni-assistant",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "description": "Omni Assistant v1.0.0 — Ultra-Lightweight Native Rust + Tauri v2 Desktop AI & ASUS Hardware Manager.",
   "author": "Omni Assistant",

@@ -684,6 +684,25 @@ fn try_direct_local_command(
     }
 
     // Slash commands
+    if low == "/status" || low == "/sistem" || low == "/pc" {
+        let (act, out) = execute_local_tool(ctx, "get_system_status", &json!({}), settings);
+        return Some((format!("### 🖥️ Laporan Sistem Real-Time (Omni Rust Core)\n{out}"), vec![act]));
+    }
+    if low == "/tips" || low == "/perawatan" {
+        let (act, out) = execute_local_tool(ctx, "get_laptop_health", &json!({}), settings);
+        return Some((
+            format!(
+                "### 🛠️ Panduan Perawatan & Kesehatan Laptop\n{out}\n\n**Rekomendasi Thermal:**\n- **Thermal Paste terbaik laptop:** Honeywell PTM7950 (phase-change, tahan pump-out 2–3+ tahun) atau Arctic MX-6 / Noctua NT-H2.\n- **VRM/VRAM:** Thermal Putty Upsiren UTP-8.\n- **Kipas:** Bersihkan tiap 3–6 bulan sambil menahan bilah kipas."
+            ),
+            vec![act],
+        ));
+    }
+    if low == "/help" {
+        return Some((
+            "### ⚡ Perintah Cepat Omni Assistant (0 ms Native Rust)\n- `/status` atau *\"berikan laporan sistem\"* — cek suhu EC ASUS, CPU, RAM, baterai & OLED Hz\n- `/ram` atau *\"ringankan RAM\"* — bersihkan Working Set RAM aman\n- `/health` atau `/tips` — laporan kesehatan baterai, SSD & panduan thermal\n- `/jadwal` — lihat daftar tugas otomatis\n- `/otomatis` — kembalikan kontrol kipas/baterai ke otomatis\n- `/clipboard` — baca isi clipboard\n- Contoh aturan pintar: *\"kalau baterai 100% biarkan 1 jam lalu pindah ke balanced mode\"*".to_string(),
+            Vec::new(),
+        ));
+    }
     if low == "/ram" {
         let (act, out) = execute_local_tool(ctx, "free_memory_safe", &json!({}), settings);
         return Some((format!("**Pembersihan RAM Selesai**\n{out}"), vec![act]));
@@ -748,6 +767,17 @@ fn try_direct_local_command(
         let enabled = !(low.contains("mati") || low.contains("off") || low.contains("nonaktif"));
         let (act, out) = execute_local_tool(ctx, "set_awake_mode", &json!({"enabled": enabled}), settings);
         return Some((out, vec![act]));
+    }
+    if low.contains("laporan sistem")
+        || low.contains("status sistem")
+        || low.contains("status pc")
+        || low.contains("status laptop")
+        || low.contains("cek sistem")
+        || low.contains("cek status")
+        || low.contains("cek suhu")
+    {
+        let (act, out) = execute_local_tool(ctx, "get_system_status", &json!({}), settings);
+        return Some((format!("### 🖥️ Laporan Sistem Real-Time\n{out}"), vec![act]));
     }
     if low.contains("cek kesehatan laptop") || low.contains("kesehatan baterai") || low.contains("laporan kesehatan") {
         let (act, out) = execute_local_tool(ctx, "get_laptop_health", &json!({}), settings);

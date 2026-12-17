@@ -116,6 +116,7 @@ fn set_expanded(
     };
     let _ = win.set_size(LogicalSize::new(w, h));
     position_bottom_right(&win, w, h);
+    apply_pure_transparent_popup(&win);
     Ok(())
 }
 
@@ -535,6 +536,116 @@ fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
     }
 }
 
+/// Strip Windows titlebar/border styles (`WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX`),
+/// switch to pure `WS_POPUP`, disable Windows 11 DWM rounded border & backdrop, and clear `ACCENT_POLICY`
+/// so frameless transparency stays 100% clean even when Windhawk `translucent-windows` is active.
+fn apply_pure_transparent_popup(win: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use windows::core::PCSTR;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWINDOWATTRIBUTE, DWMWA_BORDER_COLOR,
+            DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        };
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        let Ok(raw) = win.hwnd() else {
+            return;
+        };
+        let hwnd = HWND(raw.0);
+
+        unsafe {
+            let cur = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            // Remove WS_CAPTION(0x00C00000), WS_THICKFRAME(0x00040000), WS_SYSMENU(0x00080000),
+            // WS_MINIMIZEBOX(0x00020000), WS_MAXIMIZEBOX(0x00010000), add WS_POPUP(0x80000000)
+            let next = (cur & !0x00CF_0000) | 0x8000_0000;
+            if next != cur {
+                SetWindowLongW(hwnd, GWL_STYLE, next as i32);
+            }
+
+            let no_round: u32 = 1; // DWMWCP_DONOTROUND
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &no_round as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let no_border: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_BORDER_COLOR,
+                &no_border as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            let no_backdrop: u32 = 1; // DWMSBT_NONE
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &no_backdrop as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+            // Also clear legacy DWMWA_USE_IMMERSIVE_DARK_MODE if set
+            let zero: u32 = 0;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWINDOWATTRIBUTE(20),
+                &zero as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+
+            // Clear AccentBlurBehind (WCA_ACCENT_POLICY = 19 -> ACCENT_DISABLED = 0)
+            #[repr(C)]
+            struct AccentPolicy {
+                accent_state: i32,
+                accent_flags: i32,
+                gradient_color: u32,
+                animation_id: i32,
+            }
+            #[repr(C)]
+            struct WindowCompositionAttribData {
+                attrib: i32,
+                pv_data: *mut c_void,
+                cb_data: usize,
+            }
+            type SetWcaFn = unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
+            if let Ok(hmod) = GetModuleHandleA(PCSTR(b"user32.dll\0".as_ptr())) {
+                if let Some(proc_ptr) = GetProcAddress(hmod, PCSTR(b"SetWindowCompositionAttribute\0".as_ptr())) {
+                    let set_wca: SetWcaFn = std::mem::transmute(proc_ptr);
+                    let mut policy = AccentPolicy {
+                        accent_state: 0,
+                        accent_flags: 0,
+                        gradient_color: 0,
+                        animation_id: 0,
+                    };
+                    let mut data = WindowCompositionAttribData {
+                        attrib: 19,
+                        pv_data: &mut policy as *mut AccentPolicy as *mut c_void,
+                        cb_data: std::mem::size_of::<AccentPolicy>(),
+                    };
+                    let _ = set_wca(hwnd, &mut data);
+                }
+            }
+
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
 /* ============================================================================
  * Comprehensive Self-Test CLI (`--selftest`) covering Fase 1 + Fase 2 + Fase 3
  * ============================================================================ */
@@ -707,8 +818,21 @@ fn main() {
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 position_bottom_right(&win, COMPACT_W, COMPACT_H);
+                apply_pure_transparent_popup(&win);
                 if start_hidden {
                     let _ = win.hide();
+                } else {
+                    // Re-apply shortly after creation so async DWM hooks (e.g. Windhawk) never re-add blur/border
+                    let win_clone = win.clone();
+                    std::thread::spawn(move || {
+                        for delay_ms in [250u64, 900u64] {
+                            std::thread::sleep(Duration::from_millis(delay_ms));
+                            let w_inner = win_clone.clone();
+                            let _ = win_clone.run_on_main_thread(move || {
+                                apply_pure_transparent_popup(&w_inner);
+                            });
+                        }
+                    });
                 }
             }
 
