@@ -5,6 +5,10 @@ description = "Omni Assistant — Ultra-Lightweight Native Rust + Tauri v2 Deskt
 authors = ["Nurdiansyah Pratama"]
 edition = "2021"
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
