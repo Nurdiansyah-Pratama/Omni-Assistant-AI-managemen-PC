@@ -634,8 +634,20 @@ pub fn start_ollama_service(raw_base_url: Option<&str>) -> OllamaLocalStatus {
         return current;
     }
     if let Some(bin) = find_ollama_binary() {
-        let _ = Command::new(bin).arg("serve").spawn();
-        for _ in 0..8 {
+        let mut cmd = Command::new(bin);
+        cmd.arg("serve")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+        }
+        let _ = cmd.spawn();
+        for _ in 0..16 {
             std::thread::sleep(Duration::from_millis(500));
             let next = detect_ollama_status(raw_base_url);
             if next.running {

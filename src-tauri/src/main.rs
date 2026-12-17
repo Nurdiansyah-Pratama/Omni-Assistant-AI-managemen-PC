@@ -442,6 +442,71 @@ fn run_selftest_cli() {
         },
     );
     println!("Direct Chat Command ('sinkron') : ok={} msg={}", chat_res["ok"], chat_res["message"]);
+
+    // Live Awake toggle test (on -> off safely)
+    {
+        let mut eng_lock = engine_arc.lock().unwrap();
+        let on = eng_lock.set_awake(true);
+        let off = eng_lock.set_awake(false);
+        println!("Win32 Awake Mode Toggle         : on={} -> off={}", on, off);
+    }
+
+    // Live Display Refresh Rate switch test (120 -> 60 -> 120 Hz if both supported)
+    {
+        let orig_hz = st.display.current_hz;
+        let alt_hz = st.display.supported_hz.iter().copied().find(|&h| h != orig_hz);
+        if let Some(target_hz) = alt_hz {
+            let mut eng_lock = engine_arc.lock().unwrap();
+            let r1 = eng_lock.set_display_refresh(target_hz, false, 0);
+            let r2 = eng_lock.set_display_refresh(orig_hz, false, 0);
+            println!(
+                "Display Hz Switch Test          : {}Hz -> {}Hz ({:?}) -> {}Hz ({:?})",
+                orig_hz,
+                target_hz,
+                r1.as_ref().map(|x| x.current_hz),
+                orig_hz,
+                r2.as_ref().map(|x| x.current_hz)
+            );
+        }
+    }
+
+    // Optional live Ollama LLM inference test when --test-ollama is passed
+    if std::env::args().any(|a| a == "--test-ollama") {
+        let started = if ollama.running {
+            ollama
+        } else {
+            ai_settings::start_ollama_service(None)
+        };
+        println!(
+            "Live Ollama Service Ready       : running={} models={:?}",
+            started.running, started.models
+        );
+        if started.running {
+            let t0 = std::time::Instant::now();
+            let live_res = ai_router::handle_ai_chat(
+                None,
+                &engine_arc,
+                &abort,
+                ChatRequestIn {
+                    request_id: Some("selftest-ollama".to_string()),
+                    messages: vec![ai_router::ChatMessageIn {
+                        role: "user".to_string(),
+                        content: "Jawab singkat dalam 1 kalimat Bahasa Indonesia: sebutkan nama kamu dan bahwa kamu berjalan di Rust.".to_string(),
+                    }],
+                    mode: Some("general".to_string()),
+                    focus: None,
+                },
+            );
+            println!(
+                "Live Ollama Chat ({:.1}s)      : ok={} provider={} msg={}",
+                t0.elapsed().as_secs_f32(),
+                live_res["ok"],
+                live_res["provider"],
+                live_res["message"]
+            );
+        }
+    }
+
     println!("SELFTEST FASE 2 OK!");
 }
 

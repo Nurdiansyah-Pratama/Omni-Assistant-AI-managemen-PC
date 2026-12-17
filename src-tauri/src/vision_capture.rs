@@ -8,8 +8,9 @@ use image::codecs::jpeg::JpegEncoder;
 
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+    GetDeviceCaps, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DESKTOPHORZRES, DESKTOPVERTRES, DIB_RGB_COLORS, SRCCOPY,
 };
 #[cfg(windows)]
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
@@ -29,15 +30,21 @@ pub struct CapturedScreen {
 pub fn capture_primary_screen_jpeg_b64() -> Result<CapturedScreen, String> {
     #[cfg(windows)]
     unsafe {
-        let w = GetSystemMetrics(SM_CXSCREEN);
-        let h = GetSystemMetrics(SM_CYSCREEN);
-        if w <= 0 || h <= 0 {
-            return Err("Resolusi layar utama tidak terbaca.".to_string());
-        }
-
         let hdc_screen = GetDC(None);
         if hdc_screen.is_invalid() {
             return Err("Gagal mengakses HDC layar Windows.".to_string());
+        }
+
+        // Physical resolution (e.g. 2880x1800 on 200% DPI OLED) so screenshots aren't cropped!
+        let mut w = GetDeviceCaps(Some(hdc_screen), DESKTOPHORZRES);
+        let mut h = GetDeviceCaps(Some(hdc_screen), DESKTOPVERTRES);
+        if w <= 0 || h <= 0 {
+            w = GetSystemMetrics(SM_CXSCREEN);
+            h = GetSystemMetrics(SM_CYSCREEN);
+        }
+        if w <= 0 || h <= 0 {
+            ReleaseDC(None, hdc_screen);
+            return Err("Resolusi layar utama tidak terbaca.".to_string());
         }
 
         let hdc_mem = CreateCompatibleDC(Some(hdc_screen));

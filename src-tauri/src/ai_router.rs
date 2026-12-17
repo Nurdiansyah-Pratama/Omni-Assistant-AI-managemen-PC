@@ -805,7 +805,20 @@ fn call_ollama(
     image_b64: Option<&str>,
     stream_ctx: Option<(&Option<tauri::AppHandle>, &str, &Arc<AtomicBool>)>,
 ) -> Result<String, ProviderErr> {
-    let url = format!("{}/api/chat", base_url.trim().trim_end_matches('/'));
+    let base = base_url.trim().trim_end_matches('/');
+    // Auto-wake local Ollama if installed on localhost and currently asleep
+    if (base.contains("127.0.0.1") || base.contains("localhost"))
+        && ai_settings::fetch_live_ollama_tags(base).is_none()
+    {
+        let _ = ai_settings::start_ollama_service(Some(base));
+    }
+
+    let is_thinking_model = {
+        let low = model.to_ascii_lowercase();
+        low.contains("qwen3") || low.contains("deepseek-r1") || low.contains("qwq")
+    };
+
+    let url = format!("{base}/api/chat");
     let mut api_msgs = vec![json!({ "role": "system", "content": system_prompt })];
     for (idx, m) in messages.iter().enumerate() {
         let mut msg = json!({ "role": m.role, "content": m.content });
@@ -821,12 +834,17 @@ fn call_ollama(
     let body = json!({
         "model": model,
         "stream": do_stream,
-        "think": false,
+        "keep_alive": "10m",
+        "options": {
+            "temperature": 0.25,
+            "num_ctx": 4096,
+            "num_predict": if is_thinking_model { 2048 } else { 768 }
+        },
         "messages": api_msgs
     });
 
     let resp = ureq::post(&url)
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(180))
         .send_json(body)
         .map_err(|e| classify_ureq_error("ollama", e))?;
 
@@ -844,6 +862,8 @@ fn call_ollama(
     let (app, req_id, abort) = stream_ctx.unwrap();
     let reader = BufReader::new(resp.into_reader());
     let mut full = String::new();
+    let mut notified_thinking = false;
+    let mut in_inline_think = false;
 
     for line_res in reader.lines() {
         if abort.load(Ordering::Relaxed) {
@@ -856,11 +876,31 @@ fn call_ollama(
             continue;
         }
         if let Ok(chunk) = serde_json::from_str::<Value>(&line) {
+            if !notified_thinking {
+                if let Some(th) = chunk["message"]["thinking"].as_str() {
+                    if !th.is_empty() {
+                        notified_thinking = true;
+                        emit_stream(
+                            app,
+                            ChatStreamEventOut {
+                                request_id: req_id.to_string(),
+                                event_type: "status".to_string(),
+                                delta: None,
+                                status: Some(format!("Ollama ({model}) sedang berpikir (CPU lokal)...")),
+                                action: None,
+                            },
+                        );
+                    }
+                }
+            }
             if let Some(delta) = chunk["message"]["content"].as_str() {
                 if !delta.is_empty() {
                     full.push_str(delta);
-                    // Only emit live delta to UI if not building an internal <omni_tool> tag
-                    if !full.trim_start().starts_with("<omni_tool") {
+                    if delta.contains("<think>") {
+                        in_inline_think = true;
+                    }
+                    // Only emit live delta to UI if not inside <think> or building an internal <omni_tool> tag
+                    if !in_inline_think && !full.trim_start().starts_with("<omni_tool") {
                         emit_stream(
                             app,
                             ChatStreamEventOut {
@@ -871,6 +911,22 @@ fn call_ollama(
                                 action: None,
                             },
                         );
+                    } else if delta.contains("</think>") {
+                        in_inline_think = false;
+                        if let Some((_, after)) = delta.split_once("</think>") {
+                            if !after.is_empty() && !full.trim_start().starts_with("<omni_tool") {
+                                emit_stream(
+                                    app,
+                                    ChatStreamEventOut {
+                                        request_id: req_id.to_string(),
+                                        event_type: "delta".to_string(),
+                                        delta: Some(after.to_string()),
+                                        status: None,
+                                        action: None,
+                                    },
+                                );
+                            }
+                        }
                     }
                 }
             }
