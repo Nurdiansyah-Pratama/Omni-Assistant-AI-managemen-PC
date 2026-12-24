@@ -6,7 +6,13 @@ import {
   getMemoryInsights,
   getUserNotes,
 } from "../memory_manager";
-import { getSafetySettings, markActionResult } from "../safety_guard";
+import {
+  executeGuardedAction,
+  validateBatteryMode,
+  validateDurationMinutes,
+  validateFanMode,
+  validateMaintenanceId,
+} from "../action_execution_service";
 import {
   freeUpMemory,
   getSystemStatus,
@@ -291,120 +297,147 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
       }
 
       case "record_maintenance_done": {
-        const rawId = String(call.args.itemId ?? "").toLowerCase();
-        const validIds: MaintenanceItemId[] = [
-          "fan_cleaning",
-          "thermal_paste",
-          "storage_cleanup",
-          "system_updates",
-          "battery_care",
-        ];
-        const itemId: MaintenanceItemId = validIds.includes(
-          rawId as MaintenanceItemId,
-        )
-          ? (rawId as MaintenanceItemId)
-          : "fan_cleaning";
+        const validId = validateMaintenanceId(call.args.itemId);
+        if (!validId.ok) {
+          return {
+            action: { tool, summary: validId.error, ok: false },
+            outputForModel: validId.error,
+          };
+        }
+        const itemId = validId.value;
         const note =
           typeof call.args.note === "string" ? call.args.note : undefined;
-        const updated = await markMaintenanceDone(itemId, note);
-        const item = updated.maintenance.find((m) => m.id === itemId);
-        addDecision(`Perawatan selesai dicatat: ${item?.title ?? itemId}`);
+        const guarded = await executeGuardedAction({
+          action: "record_maintenance_done",
+          source: "chat",
+          execute: async () => {
+            const updated = await markMaintenanceDone(itemId, note);
+            const item = updated.maintenance.find((m) => m.id === itemId);
+            addDecision(`Perawatan selesai dicatat: ${item?.title ?? itemId}`);
+            return {
+              data: { item, updated },
+              message: `Jadwal perawatan "${item?.title ?? itemId}" sudah ditandai selesai hari ini. Skor kesehatan laptop kini ${updated.overallScore}/100 (${updated.grade}).`,
+            };
+          },
+        });
         return {
           action: {
             tool,
-            summary: `Perawatan dicatat selesai: ${item?.title ?? itemId}`,
-            ok: true,
+            summary: guarded.message,
+            ok: guarded.ok,
           },
-          outputForModel: `Jadwal perawatan "${item?.title ?? itemId}" sudah ditandai selesai hari ini. Skor kesehatan laptop kini ${updated.overallScore}/100 (${updated.grade}).`,
+          outputForModel: guarded.message,
         };
       }
 
       case "free_memory_safe": {
-        if (getSafetySettings().paused) {
-          return {
-            action: {
-              tool,
-              summary: "Cleanup RAM dilewati karena automation sedang Pause",
-              ok: false,
-            },
-            outputForModel: "Automation sedang di-pause di Dashboard. Minta user menonaktifkan Pause jika ingin menjalankan cleanup.",
-          };
-        }
-        const res = await freeUpMemory();
-        markActionResult("agent:freeMemorySafe", "success", res.message);
-        addDecision(`Agent chat cleanup RAM: ${res.message}`);
+        const guarded = await executeGuardedAction({
+          action: "free_memory_safe",
+          source: "chat",
+          cooldownSeconds: 20,
+          execute: async () => {
+            const res = await freeUpMemory();
+            addDecision(`Agent chat cleanup RAM: ${res.message}`);
+            return { message: res.message };
+          },
+        });
         return {
           action: {
             tool,
-            summary: res.message,
-            ok: true,
+            summary: guarded.message,
+            ok: guarded.ok,
           },
-          outputForModel: res.message,
+          outputForModel: guarded.message,
         };
       }
 
       case "set_fan_mode": {
-        const rawMode = String(call.args.mode ?? "").toLowerCase();
-        const mode: FanMode = rawMode === "performance" ? "performance" : "standard";
-        const rawDur = Number(call.args.durationMinutes);
-        const durationMinutes =
-          Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 60;
-        if (getSafetySettings().paused) {
+        const validMode = validateFanMode(call.args.mode);
+        if (!validMode.ok) {
           return {
-            action: {
-              tool,
-              summary: "Ubah fan dilewati karena automation sedang Pause",
-              ok: false,
-            },
-            outputForModel: "Automation sedang Pause di Dashboard.",
+            action: { tool, summary: validMode.error, ok: false },
+            outputForModel: validMode.error,
           };
         }
-        await setFanMode(mode, { isManual: true, durationMinutes, source: "chat" });
-        markActionResult(`agent:setFanMode:${mode}`, "success", `Fan diubah ke ${mode} (${durationMinutes} mnt)`);
-        addDecision(`Agent chat mengubah fan ke ${mode} (${durationMinutes} mnt)`);
+        const validDur = validateDurationMinutes(call.args.durationMinutes, 60);
+        if (!validDur.ok) {
+          return {
+            action: { tool, summary: validDur.error, ok: false },
+            outputForModel: validDur.error,
+          };
+        }
+        const mode = validMode.value;
+        const durationMinutes = validDur.value;
+        const guarded = await executeGuardedAction({
+          action: "set_fan_mode",
+          source: "chat",
+          dryRunSummary: `[Dry-Run] Simulasi ubah kipas ke ${mode} (${durationMinutes} mnt).`,
+          execute: async () => {
+            await setFanMode(mode, { isManual: true, durationMinutes, source: "chat" });
+            addDecision(`Agent chat mengubah fan ke ${mode} (${durationMinutes} mnt)`);
+            return {
+              message: `Mode kipas berhasil diubah ke ${mode === "performance" ? "Performance" : "Standard"} selama ${durationMinutes} menit. Setelah selesai akan otomatis kembali ke kontrol otomatis Omni.`,
+            };
+          },
+        });
         return {
           action: {
             tool,
-            summary: `Mode kipas → ${mode === "performance" ? "Performance" : "Standard"} (${durationMinutes} mnt)`,
-            ok: true,
+            summary:
+              guarded.status === "success"
+                ? `Mode kipas → ${mode === "performance" ? "Performance" : "Standard"} (${durationMinutes} mnt)`
+                : guarded.message,
+            ok: guarded.ok,
           },
-          outputForModel: `Mode kipas berhasil diubah ke ${mode === "performance" ? "Performance" : "Standard"} selama ${durationMinutes} menit. Setelah selesai akan otomatis kembali ke kontrol otomatis Omni (atau bisa langsung balik otomatis kapan saja bila user bilang "balik otomatis").`,
+          outputForModel: guarded.message,
         };
       }
 
       case "set_battery_mode": {
-        const rawMode = String(call.args.mode ?? "").toLowerCase();
-        const mode: BatteryMode =
-          rawMode === "full" || rawMode === "lifespan" ? rawMode : "balanced";
-        const rawDur = Number(call.args.durationMinutes);
-        const durationMinutes =
-          Number.isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur) : 90;
-        if (getSafetySettings().paused) {
+        const validMode = validateBatteryMode(call.args.mode);
+        if (!validMode.ok) {
           return {
-            action: {
-              tool,
-              summary: "Ubah battery mode dilewati karena automation sedang Pause",
-              ok: false,
-            },
-            outputForModel: "Automation sedang Pause di Dashboard.",
+            action: { tool, summary: validMode.error, ok: false },
+            outputForModel: validMode.error,
           };
         }
-        await setBatteryMode(mode, true, durationMinutes, "chat");
+        const validDur = validateDurationMinutes(call.args.durationMinutes, 90);
+        if (!validDur.ok) {
+          return {
+            action: { tool, summary: validDur.error, ok: false },
+            outputForModel: validDur.error,
+          };
+        }
+        const mode = validMode.value;
+        const durationMinutes = validDur.value;
         const label =
           mode === "full"
             ? "Full Capacity (100%)"
             : mode === "lifespan"
               ? "Maximum Lifespan (60%)"
               : "Balanced (80%)";
-        markActionResult(`agent:setBatteryMode:${mode}`, "success", `Battery mode -> ${label} (${durationMinutes} mnt)`);
-        addDecision(`Agent chat mengubah baterai ke ${label} (${durationMinutes} mnt)`);
+        const guarded = await executeGuardedAction({
+          action: "set_battery_mode",
+          source: "chat",
+          dryRunSummary: `[Dry-Run] Simulasi ubah baterai ke ${label} (${durationMinutes} mnt).`,
+          execute: async () => {
+            await setBatteryMode(mode, true, durationMinutes, "chat");
+            addDecision(`Agent chat mengubah baterai ke ${label} (${durationMinutes} mnt)`);
+            return {
+              message: `Mode baterai berhasil diubah ke ${label} selama ${durationMinutes} menit, setelah itu otomatis kembali ke proteksi otomatis Omni.`,
+            };
+          },
+        });
         return {
           action: {
             tool,
-            summary: `Baterai → ${label} (${durationMinutes} mnt)`,
-            ok: true,
+            summary:
+              guarded.status === "success"
+                ? `Baterai → ${label} (${durationMinutes} mnt)`
+                : guarded.message,
+            ok: guarded.ok,
           },
-          outputForModel: `Mode baterai berhasil diubah ke ${label} selama ${durationMinutes} menit, setelah itu otomatis kembali ke proteksi otomatis Omni (atau user bisa bilang "balik otomatis" kapan saja).`,
+          outputForModel: guarded.message,
         };
       }
 
@@ -614,21 +647,28 @@ export async function executeAgentTool(call: ParsedToolCall): Promise<{
 
       case "set_windows_startup": {
         const enabled = Boolean(call.args.enabled);
-        const status = await setStartupAppEnabled(enabled);
-        addDecision(
-          enabled
-            ? "Omni didaftarkan ke Windows Startup Apps"
-            : "Omni dihapus dari Windows Startup Apps",
-        );
+        const guarded = await executeGuardedAction({
+          action: "set_windows_startup",
+          source: "chat",
+          execute: async () => {
+            const status = await setStartupAppEnabled(enabled);
+            addDecision(
+              enabled
+                ? "Omni didaftarkan ke Windows Startup Apps"
+                : "Omni dihapus dari Windows Startup Apps",
+            );
+            return {
+              message: `${status.message}${status.executablePath ? ` (${status.executablePath})` : ""}`,
+            };
+          },
+        });
         return {
           action: {
             tool,
-            summary: status.enabled
-              ? "Aktif di Windows Startup Apps"
-              : "Dinonaktifkan dari Windows Startup Apps",
-            ok: true,
+            summary: guarded.message,
+            ok: guarded.ok,
           },
-          outputForModel: `${status.message}${status.executablePath ? ` (${status.executablePath})` : ""}`,
+          outputForModel: guarded.message,
         };
       }
 

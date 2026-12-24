@@ -20,11 +20,10 @@ import { getWorkflowLogs, getWorkflowRules, runWorkflows } from "./workflow_engi
 import {
   getActionLogs,
   getSafetySettings,
-  checkAction,
-  markActionResult,
   updateSafetySettings,
   type SafetySettings,
 } from "./safety_guard";
+import { executeGuardedAction } from "./action_execution_service";
 import { runAutomationAction } from "./automation_actions";
 import type { ProfileRule } from "./profile_manager";
 import {
@@ -98,27 +97,14 @@ async function applyProfilePolicy(profile: ProfileRule) {
   }
 
   for (const action of actions) {
-    const safety = checkAction({
-      action: `profile:${profile.name}:${action.name}`,
-      risk: action.risk,
+    await executeGuardedAction({
+      action: action.name,
+      source: "dashboard_profile",
       cooldownSeconds: profile.cooldownSeconds,
+      execute: async () => ({
+        message: await runAutomationAction(action.name),
+      }),
     });
-    if (safety.status !== "allowed") continue;
-
-    try {
-      const result = await runAutomationAction(action.name);
-      markActionResult(
-        `profile:${profile.name}:${action.name}`,
-        "success",
-        result,
-      );
-    } catch (error) {
-      markActionResult(
-        `profile:${profile.name}:${action.name}`,
-        "failed",
-        error instanceof Error ? error.message : "Profile action gagal.",
-      );
-    }
   }
 
   lastAppliedProfileName = profile.name;

@@ -371,6 +371,15 @@ function getSystemModeIndicator(
   status: SystemStatus | null,
   dashboard: DashboardSnapshot | null,
 ): SystemModeIndicator {
+  if (status?.controlMode === "manual") {
+    return {
+      kind: "chat",
+      label: "Mode: Manual",
+      tooltip:
+        "Mode kontrol Manual aktif (sinkron 2-arah dengan G-Helper). Klik untuk melihat atau pindah ke Otomatis.",
+    };
+  }
+
   const fanOverride = status?.activeOverrides?.fan ?? null;
   const batOverride = status?.activeOverrides?.battery ?? null;
   const pendingBatteryRule = status?.pendingBatteryRule ?? null;
@@ -378,8 +387,14 @@ function getSystemModeIndicator(
   if (fanOverride || batOverride || pendingBatteryRule) {
     const parts: string[] = [];
     if (fanOverride) {
+      const fanLabel =
+        fanOverride.mode === "performance"
+          ? "Performance"
+          : fanOverride.mode === "whisper"
+            ? "Whisper"
+            : "Standard";
       parts.push(
-        `Kipas ${fanOverride.mode === "performance" ? "Performance" : "Standard"} (~${fanOverride.remainingMinutes} mnt)`,
+        `Kipas ${fanLabel} (~${fanOverride.remainingMinutes} mnt)`,
       );
     }
     if (batOverride) {

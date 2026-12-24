@@ -1,7 +1,6 @@
 //! Shared state, settings persistence (100% compatible with Electron %APPDATA%\omni-assistant),
 //! workload classifier, and autonomous control loop in pure Rust.
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -11,9 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::asus_acpi::{
     self, AiStudioCameraStatus, BatteryMode, FanMode, GHelperSyncStatus, GHelperSyncTracker,
 };
+use crate::asus_controls::{self, MyAsusPatch, MyAsusState};
 use crate::hardware::{
     self, DisplayRefreshStatus, HardwareSampler, MemoryCleanupResult, ProcessMemItem,
 };
+use crate::hardware_intel::{
+    self, HardwareIntelEngine, HardwareIntelligenceSnapshot,
+};
+use crate::ipc_bridge::{self, UnifiedSyncPatch};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -37,6 +41,7 @@ pub struct AutomationSettings {
     pub ghelper_sync_enabled: bool,
     pub auto_refresh_rate_enabled: bool,
     pub awake_enabled: bool,
+    pub control_mode: String, // "auto" | "manual"
 }
 
 impl Default for AutomationSettings {
@@ -61,6 +66,7 @@ impl Default for AutomationSettings {
             ghelper_sync_enabled: true,
             auto_refresh_rate_enabled: true,
             awake_enabled: false,
+            control_mode: "auto".to_string(),
         }
     }
 }
@@ -119,22 +125,29 @@ pub struct SystemStatus {
     pub battery_percent: Option<u8>,
     pub fan_mode: FanMode,
     pub battery_mode: BatteryMode,
+    pub battery_limit: u32,
     pub workload_state: String,
     pub workload_summary: String,
     pub heavy_app_count: usize,
     pub battery_full_countdown_minutes: Option<u32>,
     pub pending_battery_rule: Option<serde_json::Value>,
     pub is_admin: bool,
+    pub control_mode: String,
+    pub ghelper_live_connected: bool,
+    pub myasus: MyAsusState,
     pub active_overrides: ActiveOverrides,
     pub ghelper: GHelperSyncStatus,
     pub display: DisplayRefreshStatus,
     pub ai_studio_camera: AiStudioCameraStatus,
+    pub pc_manager: crate::startup_and_tasks::PcManagerStatus,
+    pub last_boost: Option<hardware::PcBoostResult>,
     pub awake_enabled: bool,
     pub samsung_magician: SamsungMagicianStatus,
     pub automation_enabled: bool,
     pub last_action: String,
     pub last_error: String,
     pub top_memory_processes: Vec<ProcessMemItem>,
+    pub hardware_intel: HardwareIntelligenceSnapshot,
     pub updated_at: String,
 }
 
@@ -167,6 +180,7 @@ pub struct OmniEngine {
     pub ghelper_tracker: GHelperSyncTracker,
     pub fan_mode: FanMode,
     pub battery_mode: BatteryMode,
+    pub battery_limit: u32,
     pub fan_override_until: Option<Instant>,
     pub fan_override_source: String,
     pub battery_override_until: Option<Instant>,
@@ -181,11 +195,19 @@ pub struct OmniEngine {
     pub last_action: String,
     pub last_error: String,
     pub awake_enabled: bool,
+    pub myasus: MyAsusState,
+    pub last_boost: Option<hardware::PcBoostResult>,
+    pub ghelper_live_connected: bool,
+    pub last_ghelper_ping_at: Option<Instant>,
+    pub hw_intel: HardwareIntelEngine,
 }
 
 impl OmniEngine {
     pub fn new() -> Self {
-        let settings = load_automation_settings();
+        let mut settings = load_automation_settings();
+        if settings.control_mode != "manual" {
+            settings.control_mode = "auto".to_string();
+        }
         let hw = load_hardware_state();
         let fan_mode = asus_acpi::read_acpi_fan_mode()
             .or(hw.fan_mode)
@@ -193,17 +215,29 @@ impl OmniEngine {
         let battery_mode = asus_acpi::read_acpi_battery_mode()
             .or(hw.battery_mode)
             .unwrap_or(BatteryMode::Balanced);
+        let battery_limit = asus_acpi::read_acpi_battery_limit().unwrap_or(match battery_mode {
+            BatteryMode::Lifespan => 60,
+            BatteryMode::Balanced => 80,
+            BatteryMode::Full => 100,
+        });
         let awake_enabled = settings.awake_enabled;
         if awake_enabled {
             hardware::set_awake_mode(true);
         }
+        let saved_myasus = load_myasus_state();
+        let myasus = asus_controls::snapshot_myasus_state(&saved_myasus);
+
+        let sampler = HardwareSampler::new();
+        let total_ram_mb = sampler.total_ram_mb();
+        let hw_intel = HardwareIntelEngine::new(total_ram_mb, fan_mode);
 
         let mut engine = Self {
             settings,
-            sampler: HardwareSampler::new(),
+            sampler,
             ghelper_tracker: GHelperSyncTracker::default(),
             fan_mode,
             battery_mode,
+            battery_limit,
             fan_override_until: None,
             fan_override_source: "panel".to_string(),
             battery_override_until: None,
@@ -215,25 +249,224 @@ impl OmniEngine {
             last_mem_cleanup_at: None,
             heavy_streak: 0,
             calm_streak: 0,
-            last_action: "Omni Assistant Rust Core aktif (ATKACPI + G-Helper Sync + Auto 60/120 Hz)."
+            last_action: "Omni Assistant Rust Core aktif (ATKACPI + Live Sync G-Helper + MyASUS Native)."
                 .to_string(),
             last_error: String::new(),
             awake_enabled,
+            myasus,
+            last_boost: None,
+            ghelper_live_connected: false,
+            last_ghelper_ping_at: None,
+            hw_intel,
         };
         engine.evaluate_auto_refresh(true);
         engine
     }
 
-    pub fn save_settings(&mut self, next: AutomationSettings) -> AutomationSettings {
-        self.settings = next;
-        self.awake_enabled = self.settings.awake_enabled;
-        hardware::set_awake_mode(self.awake_enabled);
+    pub fn push_live_to_ghelper(&mut self) {
+        if !self.settings.ghelper_sync_enabled {
+            return;
+        }
+        let unified = ipc_bridge::build_unified_state(self, "omni");
+        ipc_bridge::push_state_to_ghelper_async(unified);
+        self.ghelper_tracker.last_sync_at = Some(chrono::Utc::now().to_rfc3339());
+        self.ghelper_tracker.last_sync_direction = Some("omni->ghelper".to_string());
+    }
+
+    pub fn set_control_mode(&mut self, mode: &str, source: &str) -> String {
+        let norm = if mode.trim().eq_ignore_ascii_case("manual") {
+            "manual"
+        } else {
+            "auto"
+        };
+        self.settings.control_mode = norm.to_string();
+        if norm == "auto" {
+            self.fan_override_until = None;
+            self.battery_override_until = None;
+            self.refresh_override_hz = None;
+            self.refresh_override_until = None;
+            self.last_auto_refresh_on_battery = None;
+            self.evaluate_auto_refresh(true);
+        }
+        self.persist_automation_settings();
+        self.last_action = if norm == "manual" {
+            "🎛️ Mode Kontrol diubah ke MANUAL — otomatisasi Omni dijeda, bebas atur dari Omni maupun G-Helper.".to_string()
+        } else {
+            "🤖 Mode Kontrol diubah ke OTOMATIS — Omni adaptif mengatur kipas, baterai & refresh rate secara sinkron dengan G-Helper.".to_string()
+        };
+        self.last_error.clear();
+        if source != "ghelper" {
+            self.push_live_to_ghelper();
+        }
+        self.last_action.clone()
+    }
+
+    pub fn update_myasus_controls(&mut self, patch: MyAsusPatch, source: &str) -> String {
+        let actions = asus_controls::apply_myasus_patch(&mut self.myasus, &patch, source == "ghelper");
+        self.persist_myasus_state();
+        if !actions.is_empty() {
+            self.last_action = format!("⚙️ Kontrol ASUS: {}", actions.join(" · "));
+        } else {
+            self.last_action = "⚙️ Pengaturan ASUS sudah sesuai.".to_string();
+        }
+        self.last_error.clear();
+        if source != "ghelper" {
+            self.push_live_to_ghelper();
+        }
+        self.last_action.clone()
+    }
+
+    pub fn apply_external_ghelper_sync(&mut self, patch: &UnifiedSyncPatch) {
+        let now = Instant::now();
+        let mut notes = Vec::new();
+        self.ghelper_live_connected = true;
+        self.last_ghelper_ping_at = Some(now);
+
+        if let Some(ref cm) = patch.control_mode {
+            let norm = if cm.eq_ignore_ascii_case("manual") { "manual" } else { "auto" };
+            if self.settings.control_mode != norm {
+                self.settings.control_mode = norm.to_string();
+                if norm == "auto" {
+                    self.fan_override_until = None;
+                    self.battery_override_until = None;
+                    self.refresh_override_until = None;
+                }
+                self.persist_automation_settings();
+                notes.push(format!("Mode → {}", if norm == "manual" { "Manual" } else { "Otomatis" }));
+            }
+        }
+
+        if let Some(ref fm_str) = patch.fan_mode {
+            let fm = FanMode::from_str_lenient(fm_str);
+            if fm != self.fan_mode {
+                self.fan_mode = fm;
+                if self.settings.control_mode == "auto" {
+                    self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
+                    self.fan_override_source = "ghelper".to_string();
+                }
+                asus_acpi::sync_myasus_ini(Some(fm), None);
+                notes.push(format!("Fan → {}", fm.label_id()));
+            }
+        }
+
+        let incoming_bat = patch
+            .battery_mode
+            .as_deref()
+            .map(|s| match s.to_ascii_lowercase().as_str() {
+                "lifespan" => BatteryMode::Lifespan,
+                "full" => BatteryMode::Full,
+                _ => BatteryMode::Balanced,
+            })
+            .or_else(|| {
+                patch.battery_limit.map(|lim| {
+                    if lim <= 65 {
+                        BatteryMode::Lifespan
+                    } else if lim <= 85 {
+                        BatteryMode::Balanced
+                    } else {
+                        BatteryMode::Full
+                    }
+                })
+            });
+        if let Some(lim) = patch.battery_limit {
+            let clamped = lim.clamp(40, 100);
+            if self.battery_limit != clamped {
+                self.battery_limit = clamped;
+                notes.push(format!("Limit Baterai → {clamped}%"));
+            }
+        }
+        if let Some(bm) = incoming_bat {
+            if bm != self.battery_mode {
+                self.battery_mode = bm;
+                if patch.battery_limit.is_none() {
+                    self.battery_limit = match bm {
+                        BatteryMode::Lifespan => 60,
+                        BatteryMode::Balanced => 80,
+                        BatteryMode::Full => 100,
+                    };
+                }
+                if self.settings.control_mode == "auto" {
+                    self.battery_override_until = Some(now + Duration::from_secs(90 * 60));
+                    self.battery_override_source = "ghelper".to_string();
+                }
+                asus_acpi::sync_myasus_ini(None, Some(bm));
+                notes.push(format!("Baterai → {:?}", bm));
+            }
+        }
+
+        if let Some(auto_rr) = patch.auto_refresh_rate {
+            if self.settings.auto_refresh_rate_enabled != auto_rr {
+                self.settings.auto_refresh_rate_enabled = auto_rr;
+                self.persist_automation_settings();
+                notes.push(format!("Auto Refresh → {}", if auto_rr { "ON" } else { "OFF" }));
+            }
+        }
+
+        if let Some(hz) = patch.refresh_rate_hz {
+            if hz >= 30 && self.settings.control_mode == "auto" && !self.settings.auto_refresh_rate_enabled {
+                self.refresh_override_hz = Some(hz);
+                self.refresh_override_until = Some(now + Duration::from_secs(60 * 60));
+            }
+        }
+
+        if let Some(awake) = patch.awake_enabled {
+            if self.awake_enabled != awake {
+                self.awake_enabled = awake;
+                self.settings.awake_enabled = awake;
+                hardware::set_awake_mode(awake);
+                self.persist_automation_settings();
+                notes.push(format!("Awake → {}", if awake { "ON" } else { "OFF" }));
+            }
+        }
+
+        if let Some(ref mp) = patch.myasus {
+            let acts = asus_controls::apply_myasus_patch(&mut self.myasus, mp, true);
+            self.persist_myasus_state();
+            notes.extend(acts);
+        }
+
+        if let Some(ref boost) = patch.last_boost {
+            self.last_boost = Some(boost.clone());
+            notes.push(format!(
+                "PC Boost ({}%→{}%, +{} MB RAM, Temp -{:.1} MB)",
+                boost.ram_before_pct, boost.ram_after_pct, boost.ram_freed_mb, boost.temp_cleaned_mb
+            ));
+        }
+
+        self.persist_hardware_state();
+        self.ghelper_tracker.prime_baseline();
+        self.ghelper_tracker.last_sync_at = Some(chrono::Utc::now().to_rfc3339());
+        self.ghelper_tracker.last_sync_direction = Some("ghelper->omni".to_string());
+        if !notes.is_empty() {
+            self.last_action = format!("🔗 Sinkron live dari G-Helper: {}", notes.join(" · "));
+        }
+    }
+
+    fn persist_automation_settings(&self) {
         let path = user_data_dir().join("system-automation.json");
         if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
             let _ = fs::write(path, json);
         }
+    }
+
+    fn persist_myasus_state(&self) {
+        let path = user_data_dir().join("myasus-state.json");
+        if let Ok(json) = serde_json::to_string_pretty(&self.myasus) {
+            let _ = fs::write(path, json);
+        }
+    }
+
+    pub fn save_settings(&mut self, next: AutomationSettings) -> AutomationSettings {
+        self.settings = next;
+        if self.settings.control_mode != "manual" {
+            self.settings.control_mode = "auto".to_string();
+        }
+        self.awake_enabled = self.settings.awake_enabled;
+        hardware::set_awake_mode(self.awake_enabled);
+        self.persist_automation_settings();
         self.last_auto_refresh_on_battery = None;
         self.evaluate_auto_refresh(true);
+        self.push_live_to_ghelper();
         self.settings.clone()
     }
 
@@ -246,10 +479,8 @@ impl OmniEngine {
         } else {
             "🌙 Mode Awake dimatikan — sleep normal Windows berlaku.".to_string()
         };
-        let path = user_data_dir().join("system-automation.json");
-        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
-            let _ = fs::write(path, json);
-        }
+        self.persist_automation_settings();
+        self.push_live_to_ghelper();
         enabled
     }
 
@@ -263,33 +494,28 @@ impl OmniEngine {
         asus_acpi::set_acpi_fan_mode(mode)?;
         self.fan_mode = mode;
         self.last_fan_change_at = Some(Instant::now());
+        // Verify fan command against actual ASUS ATKACPI readback
+        let verified_readback = asus_acpi::read_acpi_fan_mode();
+        self.hw_intel.record_fan_verification(mode, verified_readback);
         self.persist_hardware_state();
         if self.settings.ghelper_sync_enabled && source != "ghelper" {
             self.ghelper_tracker.sync_to_ghelper(Some(mode), None, None);
+            self.push_live_to_ghelper();
         }
         asus_acpi::sync_myasus_ini(Some(mode), None);
 
-        if is_manual {
+        if is_manual && self.settings.control_mode == "auto" {
             let mins = duration_mins.clamp(5, 720);
             self.fan_override_until = Some(Instant::now() + Duration::from_secs(mins as u64 * 60));
             self.fan_override_source = source.to_string();
             self.last_action = format!(
                 "🌀 Fan diubah ke {} ({mins} mnt, lalu balik otomatis).",
-                if mode == FanMode::Performance {
-                    "Performance"
-                } else {
-                    "Standard"
-                }
+                mode.label_id()
             );
+        } else if is_manual {
+            self.last_action = format!("🌀 Fan diubah ke {} (Mode Manual).", mode.label_id());
         } else {
-            self.last_action = format!(
-                "🌀 Fan otomatis disesuaikan ke {}.",
-                if mode == FanMode::Performance {
-                    "Performance"
-                } else {
-                    "Standard"
-                }
-            );
+            self.last_action = format!("🌀 Fan otomatis disesuaikan ke {}.", mode.label_id());
         }
         self.last_error.clear();
         Ok(())
@@ -304,9 +530,15 @@ impl OmniEngine {
     ) -> Result<(), String> {
         asus_acpi::set_acpi_battery_mode(mode)?;
         self.battery_mode = mode;
+        self.battery_limit = match mode {
+            BatteryMode::Lifespan => 60,
+            BatteryMode::Balanced => 80,
+            BatteryMode::Full => 100,
+        };
         self.persist_hardware_state();
         if self.settings.ghelper_sync_enabled && source != "ghelper" {
             self.ghelper_tracker.sync_to_ghelper(None, Some(mode), None);
+            self.push_live_to_ghelper();
         }
         asus_acpi::sync_myasus_ini(None, Some(mode));
 
@@ -315,17 +547,76 @@ impl OmniEngine {
             BatteryMode::Balanced => "Balanced (80%)",
             BatteryMode::Full => "Full Capacity (100%)",
         };
-        if is_manual {
+        if is_manual && self.settings.control_mode == "auto" {
             let mins = duration_mins.clamp(5, 720);
             self.battery_override_until =
                 Some(Instant::now() + Duration::from_secs(mins as u64 * 60));
             self.battery_override_source = source.to_string();
             self.last_action = format!("🔋 Baterai diubah ke {label} ({mins} mnt, lalu balik otomatis).");
+        } else if is_manual {
+            self.last_action = format!("🔋 Baterai diubah ke {label} (Mode Manual).");
         } else {
             self.last_action = format!("🔋 Battery Health Charging otomatis diubah ke {label}.");
         }
         self.last_error.clear();
         Ok(())
+    }
+
+    pub fn set_battery_limit(&mut self, limit: u32, source: &str) -> Result<String, String> {
+        let clamped = asus_acpi::set_acpi_battery_limit(limit)?;
+        self.battery_limit = clamped;
+        self.battery_mode = if clamped <= 65 {
+            BatteryMode::Lifespan
+        } else if clamped <= 85 {
+            BatteryMode::Balanced
+        } else {
+            BatteryMode::Full
+        };
+        self.persist_hardware_state();
+        if self.settings.control_mode == "auto" {
+            self.battery_override_until = Some(Instant::now() + Duration::from_secs(90 * 60));
+            self.battery_override_source = source.to_string();
+        }
+        if self.settings.ghelper_sync_enabled && source != "ghelper" {
+            self.push_live_to_ghelper();
+        }
+        asus_acpi::sync_myasus_ini(None, Some(self.battery_mode));
+        self.last_action = format!("🔋 Batas cas baterai diubah ke {clamped}% (sinkron ke G-Helper).");
+        self.last_error.clear();
+        Ok(self.last_action.clone())
+    }
+
+    pub fn set_auto_refresh_rate(&mut self, enabled: bool, source: &str) -> String {
+        self.settings.auto_refresh_rate_enabled = enabled;
+        self.persist_automation_settings();
+        if enabled {
+            self.refresh_override_hz = None;
+            self.refresh_override_until = None;
+            self.last_auto_refresh_on_battery = None;
+            self.evaluate_auto_refresh(true);
+        }
+        if self.settings.ghelper_sync_enabled && source != "ghelper" {
+            self.push_live_to_ghelper();
+        }
+        self.last_action = if enabled {
+            "🖥️ Auto Refresh Rate (60/120 Hz otomatis) diaktifkan — sinkron ke G-Helper.".to_string()
+        } else {
+            "🖥️ Auto Refresh Rate dimatikan (mode manual Hz) — sinkron ke G-Helper.".to_string()
+        };
+        self.last_error.clear();
+        self.last_action.clone()
+    }
+
+    pub fn run_pc_boost(&mut self, source: &str) -> hardware::PcBoostResult {
+        let res = hardware::run_pc_boost_native(source);
+        self.last_mem_cleanup_at = Some(Instant::now());
+        self.last_boost = Some(res.clone());
+        self.last_action = res.message.clone();
+        self.last_error.clear();
+        if self.settings.ghelper_sync_enabled && source != "ghelper" {
+            self.push_live_to_ghelper();
+        }
+        res
     }
 
     pub fn set_display_refresh(
@@ -338,8 +629,9 @@ impl OmniEngine {
         if self.settings.ghelper_sync_enabled {
             self.ghelper_tracker
                 .sync_to_ghelper(None, None, Some(res.current_hz));
+            self.push_live_to_ghelper();
         }
-        if is_manual {
+        if is_manual && self.settings.control_mode == "auto" {
             let mins = duration_mins.clamp(5, 720);
             self.refresh_override_hz = Some(res.current_hz);
             self.refresh_override_until =
@@ -353,6 +645,10 @@ impl OmniEngine {
     }
 
     pub fn restore_auto(&mut self, target: &str) -> String {
+        if target == "all" {
+            self.settings.control_mode = "auto".to_string();
+            self.persist_automation_settings();
+        }
         if target == "all" || target == "fan" {
             self.fan_override_until = None;
         }
@@ -367,6 +663,7 @@ impl OmniEngine {
         }
         self.last_action = "🔄 Kontrol dikembalikan ke mode otomatis penuh Omni Rust.".to_string();
         self.last_error.clear();
+        self.push_live_to_ghelper();
         self.last_action.clone()
     }
 
@@ -377,7 +674,9 @@ impl OmniEngine {
         if let Some(bm) = asus_acpi::read_acpi_battery_mode() {
             self.battery_mode = bm;
         }
+        self.myasus = asus_controls::snapshot_myasus_state(&self.myasus);
         self.persist_hardware_state();
+        self.persist_myasus_state();
         let disp = hardware::read_display_refresh_info();
         if self.settings.ghelper_sync_enabled {
             self.ghelper_tracker.sync_to_ghelper(
@@ -385,6 +684,8 @@ impl OmniEngine {
                 Some(self.battery_mode),
                 (disp.current_hz > 0).then_some(disp.current_hz),
             );
+            self.ghelper_live_connected = ipc_bridge::ping_ghelper_live();
+            self.push_live_to_ghelper();
         }
         asus_acpi::sync_myasus_ini(Some(self.fan_mode), Some(self.battery_mode));
 
@@ -394,8 +695,9 @@ impl OmniEngine {
             BatteryMode::Full => "100%",
         };
         let msg = format!(
-            "🔗 Sinkron 3 arah selesai (Omni Rust ↔ G-Helper ↔ MyASUS): Fan {}, Baterai {}, Layar {} Hz.",
-            if self.fan_mode == FanMode::Performance { "Performance" } else { "Standard" },
+            "🔗 Sinkron 2-arah real-time selesai (Omni ↔ G-Helper): Mode {}, Fan {}, Baterai {}, Layar {} Hz.",
+            if self.settings.control_mode == "manual" { "Manual" } else { "Otomatis" },
+            self.fan_mode.label_id(),
             bat_pct,
             disp.current_hz
         );
@@ -434,13 +736,12 @@ impl OmniEngine {
                 if let Some(fm) = ext.fan_mode {
                     if fm != self.fan_mode {
                         self.fan_mode = fm;
-                        self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
-                        self.fan_override_source = "ghelper".to_string();
+                        if self.settings.control_mode == "auto" {
+                            self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
+                            self.fan_override_source = "ghelper".to_string();
+                        }
                         asus_acpi::sync_myasus_ini(Some(fm), None);
-                        parts.push(format!(
-                            "Fan → {}",
-                            if fm == FanMode::Performance { "Performance" } else { "Standard" }
-                        ));
+                        parts.push(format!("Fan → {}", fm.label_id()));
                     }
                 }
                 if let Some(bm) = ext.battery_mode {
@@ -462,6 +763,11 @@ impl OmniEngine {
             }
         }
 
+        // If global control mode is MANUAL, skip automatic hardware changes (user controls from Omni/G-Helper)
+        if self.settings.control_mode == "manual" {
+            return;
+        }
+
         // 2. Auto Refresh Rate 60 <-> 120 Hz on AC / Battery transitions
         self.evaluate_auto_refresh(false);
 
@@ -481,8 +787,16 @@ impl OmniEngine {
         // 4. Adaptive Fan + Safe RAM cleanup
         let (cpu_load, mem_pct, _, top_procs, _, _) = self.sampler.sample_metrics();
         let temp_c = asus_acpi::read_acpi_cpu_temp_c();
-        let (workload_state, _, _) =
-            classify_workload(cpu_load, mem_pct, temp_c, &top_procs, self.settings.heavy_load_app_threshold as usize);
+        let clock_mhz = self.sampler.avg_cpu_clock_mhz();
+        self.hw_intel
+            .record_sample(chrono::Utc::now().timestamp(), temp_c, cpu_load, clock_mhz);
+        let (workload_state, _, _) = hardware_intel::classify_workload_profile(
+            cpu_load,
+            mem_pct,
+            temp_c,
+            &top_procs,
+            self.settings.heavy_load_app_threshold as usize,
+        );
 
         if workload_state == "gaming" || workload_state == "heavy" {
             self.heavy_streak += 1;
@@ -532,7 +846,7 @@ impl OmniEngine {
     }
 
     pub fn evaluate_auto_refresh(&mut self, force: bool) {
-        if !self.settings.auto_refresh_rate_enabled {
+        if self.settings.control_mode == "manual" || !self.settings.auto_refresh_rate_enabled {
             return;
         }
         if self.refresh_override_until.is_some_and(|t| Instant::now() < t) {
@@ -575,29 +889,46 @@ impl OmniEngine {
         let disp = hardware::read_display_refresh_info();
 
         let temp_c = asus_acpi::read_acpi_cpu_temp_c();
+        let clock_mhz = self.sampler.avg_cpu_clock_mhz();
+        self.hw_intel
+            .record_sample(chrono::Utc::now().timestamp(), temp_c, cpu_load, clock_mhz);
         let (fan_rpm, fan_source) = match asus_acpi::read_acpi_fan_rpm() {
             Some((rpm, src)) => (Some(rpm), src),
             None => (None, "ASUS ATKACPI Native".to_string()),
         };
 
-        let (workload_state, workload_summary, heavy_app_count) = classify_workload(
-            cpu_load,
-            mem_pct,
-            temp_c,
-            &top_procs,
-            self.settings.heavy_load_app_threshold as usize,
-        );
+        let (workload_state, workload_summary, heavy_app_count) =
+            hardware_intel::classify_workload_profile(
+                cpu_load,
+                mem_pct,
+                temp_c,
+                &top_procs,
+                self.settings.heavy_load_app_threshold as usize,
+            );
 
         let now = Instant::now();
+        self.myasus = asus_controls::snapshot_myasus_state(&self.myasus);
+        if ghelper_running
+            && self
+                .last_ghelper_ping_at
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(20))
+        {
+            self.ghelper_live_connected = ipc_bridge::ping_ghelper_live();
+            self.last_ghelper_ping_at = Some(now);
+        } else if !ghelper_running {
+            self.ghelper_live_connected = false;
+        }
+
         let active_overrides = ActiveOverrides {
             fan: self.fan_override_until.and_then(|until| {
                 if until > now {
                     Some(OverrideBadge {
-                        mode: if self.fan_mode == FanMode::Performance {
-                            "performance".to_string()
-                        } else {
-                            "standard".to_string()
-                        },
+                        mode: match self.fan_mode {
+                            FanMode::Performance => "performance",
+                            FanMode::Whisper => "whisper",
+                            FanMode::Standard => "standard",
+                        }
+                        .to_string(),
                         remaining_minutes: ((until - now).as_secs().div_ceil(60)).max(1) as u32,
                         source: self.fan_override_source.clone(),
                     })
@@ -624,6 +955,15 @@ impl OmniEngine {
         };
 
         let ai_cam_exe = asus_acpi::find_ai_studio_camera_exe();
+        let acpi_ok = asus_acpi::acpi_is_available();
+        let gpu_info = self.hw_intel.gpu_info().clone();
+        let intel_snap = self.hw_intel.build_snapshot(
+            acpi_ok,
+            temp_c,
+            fan_rpm,
+            power.battery_percent,
+            mem_pct,
+        );
         SystemStatus {
             temperature_celsius: temp_c,
             temperature_source: if temp_c.is_some() {
@@ -631,13 +971,13 @@ impl OmniEngine {
             } else {
                 "Sensor EC tidak diekspos".to_string()
             },
-            hardware_monitor_connected: asus_acpi::acpi_is_available(),
+            hardware_monitor_connected: acpi_ok,
             cpu_load_percent: Some(cpu_load.round()),
-            gpu_name: Some("Intel(R) Iris(R) Xe Graphics".to_string()),
-            gpu_temperature_celsius: None,
-            gpu_load_percent: None,
+            gpu_name: gpu_info.name,
+            gpu_temperature_celsius: gpu_info.temperature_celsius,
+            gpu_load_percent: gpu_info.utilization_percent,
             gpu_shared_memory_used_mb: None,
-            gpu_shared_memory_total_mb: None,
+            gpu_shared_memory_total_mb: gpu_info.shared_memory_total_mb,
             fan_rpm,
             fan_source,
             memory_used_percent: mem_pct,
@@ -646,12 +986,16 @@ impl OmniEngine {
             battery_percent: power.battery_percent,
             fan_mode: self.fan_mode,
             battery_mode: self.battery_mode,
+            battery_limit: self.battery_limit,
             workload_state,
             workload_summary,
             heavy_app_count,
             battery_full_countdown_minutes: None,
             pending_battery_rule: None,
             is_admin: hardware::is_process_elevated(),
+            control_mode: self.settings.control_mode.clone(),
+            ghelper_live_connected: self.ghelper_live_connected,
+            myasus: self.myasus.clone(),
             active_overrides,
             ghelper: self
                 .ghelper_tracker
@@ -671,6 +1015,8 @@ impl OmniEngine {
                 running: ai_cam_running,
                 exe_path: ai_cam_exe.map(|p| p.to_string_lossy().to_string()),
             },
+            pc_manager: hardware::detect_pc_manager_status(),
+            last_boost: self.last_boost.clone(),
             awake_enabled: self.awake_enabled,
             samsung_magician: SamsungMagicianStatus {
                 installed: false,
@@ -692,6 +1038,7 @@ impl OmniEngine {
             last_action: self.last_action.clone(),
             last_error: self.last_error.clone(),
             top_memory_processes: top_procs.into_iter().take(6).collect(),
+            hardware_intel: intel_snap,
             updated_at: chrono::Utc::now().to_rfc3339(),
         }
     }
@@ -725,93 +1072,10 @@ fn load_hardware_state() -> PersistedHardwareState {
         .unwrap_or_default()
 }
 
-fn classify_workload(
-    cpu_load: f32,
-    mem_pct: u8,
-    temp_c: Option<f32>,
-    top_procs: &[ProcessMemItem],
-    threshold: usize,
-) -> (String, String, usize) {
-    const IGNORED: &[&str] = &[
-        "svchost",
-        "system",
-        "idle",
-        "memory compression",
-        "dwm",
-        "csrss",
-        "explorer",
-        "msmpeng",
-        "omni-assistant-rust",
-    ];
-    const GAMES: &[&str] = &[
-        "valorant",
-        "genshinimpact",
-        "starrail",
-        "roblox",
-        "minecraft",
-        "gta5",
-        "cs2",
-        "dota2",
-        "pubg",
-        "fortnite",
-        "cyberpunk",
-        "eldenring",
-    ];
-
-    let mut heavy = HashSet::new();
-    let mut game: Option<String> = None;
-    for p in top_procs {
-        let norm = p.name.to_ascii_lowercase();
-        if IGNORED.contains(&norm.as_str()) {
-            continue;
-        }
-        if p.memory_mb >= 250 {
-            heavy.insert(norm.clone());
-        }
-        if game.is_none() && GAMES.iter().any(|kw| norm.contains(kw)) {
-            game = Some(p.name.clone());
-        }
-    }
-
-    if let Some(g) = game {
-        if cpu_load >= 25.0 {
-            return (
-                "gaming".to_string(),
-                format!("Gaming terdeteksi ({g}, CPU {:.0}%)", cpu_load),
-                heavy.len(),
-            );
-        }
-    }
-
-    let mut reasons = Vec::new();
-    if heavy.len() >= threshold.max(2) && (mem_pct >= 68 || cpu_load >= 35.0) {
-        reasons.push(format!("{} app berat", heavy.len()));
-    }
-    if cpu_load >= 65.0 {
-        reasons.push(format!("CPU {:.0}%", cpu_load));
-    }
-    if mem_pct >= 82 {
-        reasons.push(format!("RAM {mem_pct}%"));
-    }
-    if let Some(t) = temp_c {
-        if t >= 76.0 {
-            reasons.push(format!("Suhu {:.0}°C", t));
-        }
-    }
-
-    if !reasons.is_empty() {
-        return (
-            "heavy".to_string(),
-            format!("Kerja berat ({})", reasons.join(", ")),
-            heavy.len(),
-        );
-    }
-    if cpu_load >= 20.0 || heavy.len() >= 2 || mem_pct >= 60 {
-        return (
-            "normal".to_string(),
-            format!("Normal ({} app aktif, RAM {mem_pct}%)", heavy.len()),
-            heavy.len(),
-        );
-    }
-    ("idle".to_string(), format!("Santai (RAM {mem_pct}%)"), heavy.len())
+fn load_myasus_state() -> MyAsusState {
+    let path = user_data_dir().join("myasus-state.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
 }

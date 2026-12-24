@@ -107,11 +107,15 @@ export interface PendingApproval {
   risk: "low" | "medium" | "high";
   viaPcManager?: boolean;
   payload: Record<string, unknown>;
-  status: "pending" | "approved" | "rejected" | "failed";
+  status: "pending" | "approved" | "rejected" | "failed" | "expired";
   resultMessage?: string;
   createdAt: string;
+  expiresAt?: string;
   resolvedAt?: string;
 }
+
+const APPROVAL_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_TEMP_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 type ApprovalListener = (approvals: PendingApproval[]) => void;
 
@@ -429,17 +433,30 @@ export function requestUserApproval(input: {
     }
   }
 
+  const now = Date.now();
+  const payloadCopy: Record<string, unknown> = { ...input.payload };
+  if (
+    (input.actionType === "end_process" ||
+      input.actionType === "set_process_priority") &&
+    !payloadCopy.boundProcessName
+  ) {
+    payloadCopy.boundProcessName = normalizeProc(
+      String(input.payload.processName ?? input.target),
+    );
+  }
+
   const item: PendingApproval = {
-    id: `apr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `apr-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     actionType: input.actionType,
     title: input.title,
     target: input.target,
     reason: input.reason,
     risk: input.risk,
     viaPcManager: input.viaPcManager,
-    payload: input.payload,
+    payload: payloadCopy,
     status: "pending",
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
   };
 
   approvals.unshift(item);
@@ -452,38 +469,65 @@ export function requestUserApproval(input: {
   return { ...item };
 }
 
-function cleanUserTempDirectory(): { removedFiles: number; freedMb: number } {
+function cleanUserTempDirectory(options?: {
+  minAgeMs?: number;
+  dryRun?: boolean;
+}): {
+  removedFiles: number;
+  freedMb: number;
+  skippedRecent: number;
+  dryRun: boolean;
+} {
   const tempDir = os.tmpdir();
+  const minAgeMs = options?.minAgeMs ?? DEFAULT_TEMP_MIN_AGE_MS;
+  const dryRun = Boolean(options?.dryRun);
+  const now = Date.now();
   let removedFiles = 0;
   let freedBytes = 0;
+  let skippedRecent = 0;
 
   const entries = fs.readdirSync(tempDir, { withFileTypes: true });
   for (const entry of entries) {
     const fullPath = path.join(tempDir, entry.name);
     try {
-      if (entry.isFile()) {
-        const size = fs.statSync(fullPath).size;
-        fs.unlinkSync(fullPath);
+      const lstat = fs.lstatSync(fullPath);
+      if (lstat.isSymbolicLink()) continue;
+
+      if (lstat.isFile()) {
+        if (now - lstat.mtimeMs < minAgeMs) {
+          skippedRecent += 1;
+          continue;
+        }
+        if (!dryRun) {
+          fs.unlinkSync(fullPath);
+        }
         removedFiles += 1;
-        freedBytes += size;
-      } else if (entry.isDirectory()) {
-        // Safely remove only older/unlocked temp subfolders
+        freedBytes += lstat.size;
+      } else if (lstat.isDirectory()) {
         const subFiles = fs.readdirSync(fullPath, { withFileTypes: true });
         for (const sub of subFiles) {
-          if (!sub.isFile()) continue;
           const subPath = path.join(fullPath, sub.name);
           try {
-            const size = fs.statSync(subPath).size;
-            fs.unlinkSync(subPath);
+            const subStat = fs.lstatSync(subPath);
+            if (subStat.isSymbolicLink() || !subStat.isFile()) continue;
+            if (now - subStat.mtimeMs < minAgeMs) {
+              skippedRecent += 1;
+              continue;
+            }
+            if (!dryRun) {
+              fs.unlinkSync(subPath);
+            }
             removedFiles += 1;
-            freedBytes += size;
+            freedBytes += subStat.size;
           } catch {}
         }
-        try {
-          if (fs.readdirSync(fullPath).length === 0) {
-            fs.rmdirSync(fullPath);
-          }
-        } catch {}
+        if (!dryRun && now - lstat.mtimeMs >= minAgeMs) {
+          try {
+            if (fs.readdirSync(fullPath).length === 0) {
+              fs.rmdirSync(fullPath);
+            }
+          } catch {}
+        }
       }
     } catch {
       // Locked files in use by Windows/apps are safely skipped
@@ -493,6 +537,8 @@ function cleanUserTempDirectory(): { removedFiles: number; freedMb: number } {
   return {
     removedFiles,
     freedMb: Math.round((freedBytes / (1024 * 1024)) * 10) / 10,
+    skippedRecent,
+    dryRun,
   };
 }
 
@@ -519,18 +565,47 @@ async function disableHkcuStartupApp(appName: string) {
   return `Startup "${appName}" dinonaktifkan (backup tersimpan di userData agar bisa dikembalikan).`;
 }
 
+async function verifyLivePidIdentity(
+  pid: number,
+  expectedNormName: string,
+): Promise<{ actualName: string }> {
+  const out = await runPowerShell(
+    `$p = Get-Process -Id ${pid} -ErrorAction Stop; [pscustomobject]@{ name = [string]$p.ProcessName } | ConvertTo-Json -Compress`,
+  );
+  const parsed = JSON.parse(out) as { name?: string };
+  const actualName = String(parsed.name ?? "").trim();
+  const actualNorm = normalizeProc(actualName);
+  if (!actualNorm) {
+    throw new Error(`PID ${pid} tidak ditemukan saat verifikasi ulang.`);
+  }
+  if (PROTECTED_SYSTEM_PROCESSES.has(actualNorm)) {
+    throw new Error(
+      `PID ${pid} merujuk ke proses sistem dilindungi "${actualName}"; eksekusi dibatalkan.`,
+    );
+  }
+  if (expectedNormName && actualNorm !== expectedNormName) {
+    throw new Error(
+      `Identitas PID ${pid} berubah (disetujui: "${expectedNormName}", aktual: "${actualName}"); eksekusi dibatalkan demi keamanan.`,
+    );
+  }
+  return { actualName };
+}
+
 async function executeApprovedAction(item: PendingApproval): Promise<string> {
   switch (item.actionType) {
     case "end_process": {
       const pid = Number(item.payload.pid);
-      const name = String(item.payload.processName ?? item.target).trim();
+      const name = String(
+        item.payload.boundProcessName ?? item.payload.processName ?? item.target,
+      ).trim();
       const norm = normalizeProc(name);
       if (PROTECTED_SYSTEM_PROCESSES.has(norm)) {
         throw new Error(`Proses sistem "${name}" dilindungi.`);
       }
       if (Number.isInteger(pid) && pid > 4) {
+        const verified = await verifyLivePidIdentity(pid, norm);
         await runPowerShell(`Stop-Process -Id ${pid} -ErrorAction Stop; 'ok'`);
-        return `Proses "${name}" (PID ${pid}) berhasil ditutup atas izin Anda.`;
+        return `Proses "${verified.actualName}" (PID ${pid}, terverifikasi) berhasil ditutup atas izin Anda.`;
       }
       const safeName = norm.replace(/'/g, "''");
       await runPowerShell(
@@ -541,13 +616,20 @@ async function executeApprovedAction(item: PendingApproval): Promise<string> {
 
     case "set_process_priority": {
       const pid = Number(item.payload.pid);
-      const name = String(item.payload.processName ?? item.target).trim();
+      const name = String(
+        item.payload.boundProcessName ?? item.payload.processName ?? item.target,
+      ).trim();
+      const norm = normalizeProc(name);
+      if (PROTECTED_SYSTEM_PROCESSES.has(norm)) {
+        throw new Error(`Proses sistem "${name}" dilindungi.`);
+      }
       const rawPrio = String(item.payload.priority ?? "BelowNormal");
       const allowed = ["Idle", "BelowNormal", "Normal", "AboveNormal", "High"];
       const prio = allowed.includes(rawPrio) ? rawPrio : "BelowNormal";
-      const safeName = normalizeProc(name).replace(/'/g, "''");
+      const safeName = norm.replace(/'/g, "''");
 
       if (Number.isInteger(pid) && pid > 4) {
+        await verifyLivePidIdentity(pid, norm);
         await runPowerShell(
           `$p = Get-Process -Id ${pid} -ErrorAction Stop; $p.PriorityClass = '${prio}'; 'ok'`,
         );
@@ -560,15 +642,19 @@ async function executeApprovedAction(item: PendingApproval): Promise<string> {
     }
 
     case "clean_temp_files": {
-      const cleaned = cleanUserTempDirectory();
+      const dryRun = Boolean(item.payload.dryRun);
+      const cleaned = cleanUserTempDirectory({ dryRun });
+      if (dryRun) {
+        return `[Dry-Run] Kandidat file temp >24 jam: ${cleaned.removedFiles} file (${cleaned.freedMb} MB; ${cleaned.skippedRecent} file baru dilewati).`;
+      }
       if (item.viaPcManager) {
         try {
           await openMicrosoftPcManager();
         } catch {}
       }
       return item.viaPcManager
-        ? `Berhasil menghapus ${cleaned.removedFiles} file temp (${cleaned.freedMb} MB) & membuka Microsoft PC Manager untuk pembersihan lanjutan.`
-        : `Berhasil menghapus ${cleaned.removedFiles} file temp (${cleaned.freedMb} MB) atas izin Anda.`;
+        ? `Berhasil menghapus ${cleaned.removedFiles} file temp >24 jam (${cleaned.freedMb} MB; ${cleaned.skippedRecent} file baru dilewati) & membuka Microsoft PC Manager.`
+        : `Berhasil menghapus ${cleaned.removedFiles} file temp >24 jam (${cleaned.freedMb} MB; ${cleaned.skippedRecent} file baru dilewati) atas izin Anda.`;
     }
 
     case "disable_startup_app": {
@@ -601,6 +687,16 @@ export async function approvePendingAction(
 ): Promise<PendingApproval | null> {
   const target = approvals.find((item) => item.id === approvalId);
   if (!target || target.status !== "pending") return target ? { ...target } : null;
+
+  if (target.expiresAt && Date.now() > Date.parse(target.expiresAt)) {
+    target.status = "expired";
+    target.resultMessage =
+      "Permintaan izin telah kedaluwarsa (>5 menit). Buat permintaan baru jika masih diperlukan.";
+    target.resolvedAt = new Date().toISOString();
+    markActionResult(`expired:${target.actionType}`, "failed", target.resultMessage);
+    notifyApprovalListeners();
+    return { ...target };
+  }
 
   try {
     const msg = await executeApprovedAction(target);

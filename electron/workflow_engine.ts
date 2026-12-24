@@ -5,7 +5,10 @@ import {
   runAutomationAction,
   type AutomationActionName,
 } from "./automation_actions";
-import { checkAction, markActionResult } from "./safety_guard";
+import {
+  classifyActionRisk,
+  executeGuardedAction,
+} from "./action_execution_service";
 
 export interface WorkflowRule {
   name: string;
@@ -153,55 +156,38 @@ export async function runWorkflows(context: SystemContext) {
   for (const workflow of matched) {
     const workflowAnalysis = workflowConfidence(workflow, context);
     for (const action of workflow.actions) {
-      const risk =
-        action === "setSSDPerformance" || action === "freeMemorySafe"
-          ? "medium"
-          : "low";
-      const safety = checkAction({
+      const classified = classifyActionRisk(action);
+      const risk: "low" | "medium" | "high" =
+        classified === "read-only" ? "low" : classified;
+
+      const guarded = await executeGuardedAction({
         action,
-        risk,
+        source: "workflow",
         cooldownSeconds: workflow.cooldownSeconds,
+        execute: async () => ({
+          message: await runAutomationAction(action, workflow.notification),
+        }),
       });
 
-      if (safety.status !== "allowed") {
-        workflowLogs.push({
-          workflow: workflow.name,
-          action,
-          result: `${safety.reason} Confidence ${Math.round(workflowAnalysis.confidence * 100)}%.`,
-          confidence: workflowAnalysis.confidence,
-          risk,
-          createdAt: safety.createdAt,
-        });
-        addWorkflowHistory(workflow.name, safety.reason, "blocked");
-        continue;
-      }
+      const outcomeStatus =
+        guarded.status === "success"
+          ? "success"
+          : guarded.status === "failed"
+            ? "failed"
+            : "blocked";
 
-      try {
-        const result = await runAutomationAction(action, workflow.notification);
-        markActionResult(action, "success", result);
-        workflowLogs.push({
-          workflow: workflow.name,
-          action,
-          result,
-          confidence: workflowAnalysis.confidence,
-          risk,
-          createdAt: new Date().toISOString(),
-        });
-        addWorkflowHistory(workflow.name, result, "success");
-      } catch (error) {
-        const result =
-          error instanceof Error ? error.message : "Action gagal.";
-        markActionResult(action, "failed", result);
-        workflowLogs.push({
-          workflow: workflow.name,
-          action,
-          result,
-          confidence: workflowAnalysis.confidence,
-          risk,
-          createdAt: new Date().toISOString(),
-        });
-        addWorkflowHistory(workflow.name, result, "failed");
-      }
+      workflowLogs.push({
+        workflow: workflow.name,
+        action,
+        result:
+          guarded.status === "success"
+            ? guarded.message
+            : `${guarded.message} Confidence ${Math.round(workflowAnalysis.confidence * 100)}%.`,
+        confidence: workflowAnalysis.confidence,
+        risk,
+        createdAt: new Date().toISOString(),
+      });
+      addWorkflowHistory(workflow.name, guarded.message, outcomeStatus);
     }
   }
 

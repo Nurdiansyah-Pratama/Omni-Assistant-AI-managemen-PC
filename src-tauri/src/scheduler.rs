@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::Emitter;
 
-use crate::asus_acpi::{BatteryMode, FanMode};
+use crate::security_core::{self, ActionDecision, ActionSource, SecurityCore};
 use crate::settings::{user_data_dir, OmniEngine};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,10 +324,12 @@ impl TaskScheduler {
     }
 
     /// Evaluate all enabled scheduled tasks against current hardware telemetry.
-    /// Returns list of human-readable notice payloads triggered during this tick.
+    /// Every action flows through the centralized SecurityCore (enforcing pause,
+    /// dry-run, blacklist, manual override, cooldown, and persistent audit logging).
     pub fn evaluate_tick(
         &mut self,
         engine: &Arc<Mutex<OmniEngine>>,
+        security: &Arc<Mutex<SecurityCore>>,
         app: Option<&tauri::AppHandle>,
     ) -> Vec<TaskNoticePayload> {
         let has_active = self.tasks.iter().any(|t| {
@@ -359,6 +361,28 @@ impl TaskScheduler {
         for task in &mut self.tasks {
             if !task.enabled || (task.status != "watching" && task.status != "waiting_delay") {
                 continue;
+            }
+
+            // Expire stale waiting_delay tasks that missed their window by > 12 hours
+            if task.status == "waiting_delay" {
+                if let Some(exec_dt) = task
+                    .execute_at
+                    .as_deref()
+                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                    .map(|d| d.with_timezone(&Utc))
+                {
+                    if now - exec_dt > ChronoDuration::hours(12) {
+                        task.status = "failed".to_string();
+                        task.enabled = false;
+                        task.condition_met_at = None;
+                        task.execute_at = None;
+                        task.last_result = Some(
+                            "Jadwal kedaluwarsa (>12 jam melewati waktu eksekusi saat aplikasi mati).".to_string(),
+                        );
+                        dirty = true;
+                        continue;
+                    }
+                }
             }
 
             // Evaluate trigger condition
@@ -398,15 +422,31 @@ impl TaskScheduler {
                     notices.push(emit_notice(app, &task.id, msg));
                     continue;
                 }
-                // Delay == 0: execute immediately
-                let (ok, res_msg) = execute_task_action(engine, task);
-                finish_task_execution(task, now, ok, &res_msg);
-                dirty = true;
-                notices.push(emit_notice(
-                    app,
-                    &task.id,
-                    format!("{} Tugas otomatis: {} -> {}", if ok { "✅" } else { "⚠️" }, task.title, res_msg),
-                ));
+                // Delay == 0: execute via SecurityCore
+                match execute_task_action(engine, security, task) {
+                    TaskExecOutcome::Deferred(reason) => {
+                        task.last_result = Some(reason);
+                        dirty = true;
+                    }
+                    TaskExecOutcome::Simulated(res_msg) => {
+                        finish_task_execution(task, now, true, &res_msg);
+                        dirty = true;
+                        notices.push(emit_notice(
+                            app,
+                            &task.id,
+                            format!("🧪 [Dry-Run] {} -> {}", task.title, res_msg),
+                        ));
+                    }
+                    TaskExecOutcome::Executed(ok, res_msg) => {
+                        finish_task_execution(task, now, ok, &res_msg);
+                        dirty = true;
+                        notices.push(emit_notice(
+                            app,
+                            &task.id,
+                            format!("{} Tugas otomatis: {} -> {}", if ok { "✅" } else { "⚠️" }, task.title, res_msg),
+                        ));
+                    }
+                }
             } else if task.status == "waiting_delay" {
                 let due = task
                     .execute_at
@@ -417,14 +457,33 @@ impl TaskScheduler {
                 if !due {
                     continue;
                 }
-                let (ok, res_msg) = execute_task_action(engine, task);
-                finish_task_execution(task, now, ok, &res_msg);
-                dirty = true;
-                notices.push(emit_notice(
-                    app,
-                    &task.id,
-                    format!("{} Tugas otomatis selesai: {} -> {}", if ok { "✅" } else { "⚠️" }, task.title, res_msg),
-                ));
+                match execute_task_action(engine, security, task) {
+                    TaskExecOutcome::Deferred(reason) => {
+                        // Do NOT spam retry every 15s while globally paused; mark waiting_approval/paused reason cleanly
+                        if task.last_result.as_deref() != Some(reason.as_str()) {
+                            task.last_result = Some(reason);
+                            dirty = true;
+                        }
+                    }
+                    TaskExecOutcome::Simulated(res_msg) => {
+                        finish_task_execution(task, now, true, &res_msg);
+                        dirty = true;
+                        notices.push(emit_notice(
+                            app,
+                            &task.id,
+                            format!("🧪 [Dry-Run] {} -> {}", task.title, res_msg),
+                        ));
+                    }
+                    TaskExecOutcome::Executed(ok, res_msg) => {
+                        finish_task_execution(task, now, ok, &res_msg);
+                        dirty = true;
+                        notices.push(emit_notice(
+                            app,
+                            &task.id,
+                            format!("{} Tugas otomatis selesai: {} -> {}", if ok { "✅" } else { "⚠️" }, task.title, res_msg),
+                        ));
+                    }
+                }
             }
         }
 
@@ -433,6 +492,12 @@ impl TaskScheduler {
         }
         notices
     }
+}
+
+enum TaskExecOutcome {
+    Deferred(String),
+    Simulated(String),
+    Executed(bool, String),
 }
 
 fn finish_task_execution(task: &mut ScheduledTask, now: DateTime<Utc>, ok: bool, res_msg: &str) {
@@ -462,32 +527,47 @@ fn emit_notice(app: Option<&tauri::AppHandle>, task_id: &str, message: String) -
     payload
 }
 
-fn execute_task_action(engine: &Arc<Mutex<OmniEngine>>, task: &ScheduledTask) -> (bool, String) {
-    match task.action_type.as_str() {
+fn execute_task_action(
+    engine: &Arc<Mutex<OmniEngine>>,
+    security: &Arc<Mutex<SecurityCore>>,
+    task: &ScheduledTask,
+) -> TaskExecOutcome {
+    let decision = if let Ok(mut sec) = security.lock() {
+        sec.authorize(&task.action_type, ActionSource::Scheduler, 15, false)
+    } else {
+        ActionDecision::Deny("Security Core lock error.".to_string())
+    };
+
+    match decision {
+        ActionDecision::Deny(reason) => return TaskExecOutcome::Deferred(reason),
+        ActionDecision::DryRun(msg) => return TaskExecOutcome::Simulated(msg),
+        ActionDecision::Allow => {}
+    }
+
+    let (ok, msg) = match task.action_type.as_str() {
         "set_battery_mode" => {
-            let mode = match task.action_args["mode"].as_str().unwrap_or("balanced").to_ascii_lowercase().as_str() {
-                "full" => BatteryMode::Full,
-                "lifespan" => BatteryMode::Lifespan,
-                _ => BatteryMode::Balanced,
-            };
-            match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
-                eng.set_battery_mode(mode, true, 120, "chat")?;
-                Ok(eng.last_action.clone())
-            }) {
-                Ok(m) => (true, m),
+            let raw = task.action_args["mode"].as_str().unwrap_or("");
+            match security_core::validate_battery_mode(raw) {
+                Ok(mode) => match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
+                    eng.set_battery_mode(mode, true, 120, "scheduler")?;
+                    Ok(eng.last_action.clone())
+                }) {
+                    Ok(m) => (true, m),
+                    Err(e) => (false, e),
+                },
                 Err(e) => (false, e),
             }
         }
         "set_fan_mode" => {
-            let mode = match task.action_args["mode"].as_str().unwrap_or("standard").to_ascii_lowercase().as_str() {
-                "performance" => FanMode::Performance,
-                _ => FanMode::Standard,
-            };
-            match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
-                eng.set_fan_mode(mode, true, 90, "chat")?;
-                Ok(eng.last_action.clone())
-            }) {
-                Ok(m) => (true, m),
+            let raw = task.action_args["mode"].as_str().unwrap_or("");
+            match security_core::validate_fan_mode(raw) {
+                Ok(mode) => match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
+                    eng.set_fan_mode(mode, true, 90, "scheduler")?;
+                    Ok(eng.last_action.clone())
+                }) {
+                    Ok(m) => (true, m),
+                    Err(e) => (false, e),
+                },
                 Err(e) => (false, e),
             }
         }
@@ -505,11 +585,16 @@ fn execute_task_action(engine: &Arc<Mutex<OmniEngine>>, task: &ScheduledTask) ->
                 .to_string();
             (true, msg)
         }
-        _ => (
-            true,
-            format!("Aksi '{}' dicatat oleh Omni Rust Scheduler.", task.action_type),
+        other => (
+            false,
+            format!("Aksi scheduler '{other}' tidak didukung."),
         ),
+    };
+
+    if let Ok(mut sec) = security.lock() {
+        sec.record_outcome(&task.action_type, ActionSource::Scheduler, ok, &msg);
     }
+    TaskExecOutcome::Executed(ok, msg)
 }
 
 /// Natural Indonesian conditional schedule parser for 0ms chat execution.
@@ -632,5 +717,77 @@ mod tests {
         assert_eq!(reminder.trigger_type, "timer");
         assert_eq!(reminder.delay_minutes, Some(25));
         assert_eq!(reminder.action_type, "notify");
+    }
+
+    #[test]
+    fn verify_scheduler_respects_pause_dry_run_and_expiry() {
+        use crate::security_core::SafetySettings;
+
+        let engine = Arc::new(Mutex::new(OmniEngine::new()));
+
+        // 1. Paused SecurityCore defers due timer task instead of executing
+        let paused_sec = Arc::new(Mutex::new(SecurityCore::new_in_memory(SafetySettings {
+            paused: true,
+            ..SafetySettings::default()
+        })));
+        let mut sched = TaskScheduler { tasks: Vec::new() };
+        let due_task = ScheduledTask {
+            id: "t-pause".to_string(),
+            title: "Notify test".to_string(),
+            trigger_type: "timer".to_string(),
+            threshold: None,
+            delay_minutes: 1,
+            action_type: "notify".to_string(),
+            action_args: json!({"message": "hi"}),
+            repeat: false,
+            enabled: true,
+            status: "waiting_delay".to_string(),
+            waiting_reset: false,
+            condition_met_at: Some((Utc::now() - ChronoDuration::minutes(2)).to_rfc3339()),
+            execute_at: Some((Utc::now() - ChronoDuration::minutes(1)).to_rfc3339()),
+            last_run_at: None,
+            last_result: None,
+            created_at: Utc::now().to_rfc3339(),
+        };
+        sched.tasks.push(due_task);
+        let notices = sched.evaluate_tick(&engine, &paused_sec, None);
+        assert!(notices.is_empty());
+        assert_eq!(sched.tasks[0].status, "waiting_delay");
+        assert!(sched.tasks[0].last_result.as_deref().unwrap_or("").contains("Pause"));
+
+        // 2. Dry-Run simulates task without mutating hardware
+        let dry_sec = Arc::new(Mutex::new(SecurityCore::new_in_memory(SafetySettings {
+            dry_run: true,
+            ..SafetySettings::default()
+        })));
+        let notices_dry = sched.evaluate_tick(&engine, &dry_sec, None);
+        assert_eq!(notices_dry.len(), 1);
+        assert!(notices_dry[0].message.contains("Dry-Run"));
+        assert_eq!(sched.tasks[0].status, "completed");
+
+        // 3. Stale waiting_delay (>12h overdue) expires cleanly to failed
+        let ok_sec = Arc::new(Mutex::new(SecurityCore::new_in_memory(SafetySettings::default())));
+        sched.tasks.clear();
+        sched.tasks.push(ScheduledTask {
+            id: "t-stale".to_string(),
+            title: "Stale task".to_string(),
+            trigger_type: "timer".to_string(),
+            threshold: None,
+            delay_minutes: 5,
+            action_type: "notify".to_string(),
+            action_args: json!({"message": "stale"}),
+            repeat: false,
+            enabled: true,
+            status: "waiting_delay".to_string(),
+            waiting_reset: false,
+            condition_met_at: Some((Utc::now() - ChronoDuration::hours(15)).to_rfc3339()),
+            execute_at: Some((Utc::now() - ChronoDuration::hours(14)).to_rfc3339()),
+            last_run_at: None,
+            last_result: None,
+            created_at: Utc::now().to_rfc3339(),
+        });
+        let _ = sched.evaluate_tick(&engine, &ok_sec, None);
+        assert_eq!(sched.tasks[0].status, "failed");
+        assert!(!sched.tasks[0].enabled);
     }
 }

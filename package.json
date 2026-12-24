@@ -18,6 +18,7 @@
     "dev:admin": "node scripts/run-admin.mjs dev",
     "icons": "node scripts/generate-icons.mjs",
     "build": "tsc && vite build && tsc -p electron/tsconfig.json",
+    "typecheck": "tsc --noEmit && tsc -p electron/tsconfig.json --noEmit",
     "start": "electron .",
     "start:admin": "node scripts/run-admin.mjs start",
     "preview": "vite preview",
@@ -25,7 +26,9 @@
     "dist:portable": "npm run icons && npm run build && electron-builder --win portable",
     "tauri:build": "npm run build && cargo build --release --manifest-path src-tauri/Cargo.toml",
     "tauri:test": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "tauri:build": "npm run build && cargo build --release --manifest-path src-tauri/Cargo.toml"
+    "deploy:omni": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target omni -Build",
+    "deploy:ghelper": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target ghelper -Build",
+    "deploy:all": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target all -Build"
   },
   "build": {
     "appId": "com.omni.assistant",

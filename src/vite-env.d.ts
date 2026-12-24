@@ -18,12 +18,14 @@ import type {
   ApprovalActionType,
   AutomationSettings,
   BatteryMode,
+  ControlMode,
   CreateScheduledTaskInput,
   FanMode,
   InstalledAppEntry,
   LaptopHealthReport,
   MaintenanceItemId,
   MemoryCleanupResult,
+  MyAsusPatch,
   PendingApproval,
   SamsungMode,
   ScheduledTask,
@@ -100,7 +102,12 @@ declare global {
         input: AutomationSettings,
       ) => Promise<AutomationSettings>;
       setFanMode: (mode: FanMode) => Promise<void>;
+      setControlMode?: (mode: ControlMode) => Promise<string>;
+      updateMyAsusControls?: (patch: MyAsusPatch) => Promise<string>;
+      onSystemStateChanged?: (callback: () => void) => () => void;
       setBatteryMode: (mode: BatteryMode) => Promise<void>;
+      setBatteryLimit?: (limit: number) => Promise<string>;
+      setAutoRefreshRate?: (enabled: boolean) => Promise<string>;
       restoreAutoControl: (
         target?: "all" | "fan" | "battery",
       ) => Promise<{ message: string }>;
@@ -157,6 +164,7 @@ declare global {
       getTaskManagerSnapshot: (force?: boolean) => Promise<TaskManagerSnapshot>;
       listInstalledApps: (query?: string) => Promise<InstalledAppEntry[]>;
       openPcManager: () => Promise<string>;
+      openCustomTool?: (toolId: string) => Promise<string>;
       openTaskManager: () => Promise<string>;
       runPcBoost: (openUi?: boolean) => Promise<string>;
       listPendingApprovals: () => Promise<PendingApproval[]>;

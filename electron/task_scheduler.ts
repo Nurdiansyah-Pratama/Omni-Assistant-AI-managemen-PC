@@ -4,7 +4,11 @@ import { getUserDataPath, readJsonFile, writeJsonFile } from "./config";
 import { setDashboardManualProfile } from "./dashboard_ui";
 import { addDecision } from "./memory_manager";
 import { showNotification } from "./notification_service";
-import { getSafetySettings, markActionResult } from "./safety_guard";
+import {
+  executeGuardedAction,
+  validateBatteryMode,
+  validateFanMode,
+} from "./action_execution_service";
 import type { SamsungMode } from "./samsungMagician";
 import {
   freeUpMemory,
@@ -39,6 +43,7 @@ export type TaskActionType =
 export type ScheduledTaskStatus =
   | "watching"
   | "waiting_delay"
+  | "waiting_approval"
   | "completed"
   | "failed"
   | "paused";
@@ -420,97 +425,106 @@ export function toggleScheduledTask(id: string, enabled: boolean): ScheduledTask
 }
 
 async function executeTaskAction(task: ScheduledTask) {
-  const safety = getSafetySettings();
-  if (safety.paused) {
-    task.lastResult = "Dilewati karena automation di-pause di Dashboard.";
-    saveTasks();
+  const guarded = await executeGuardedAction({
+    action: task.actionType,
+    source: "scheduler",
+    cooldownSeconds: 15,
+    dryRunSummary: `[Dry-Run] Simulasi tugas "${task.title}" (${task.actionType}) — tidak dijalankan.`,
+    execute: async () => {
+      let resultMessage = "";
+
+      switch (task.actionType) {
+        case "set_battery_mode": {
+          const valid = validateBatteryMode(task.actionArgs.mode);
+          if (!valid.ok) throw new Error(valid.error);
+          await setBatteryMode(valid.value, true, 120, "chat");
+          resultMessage = `Battery Health Charging dipindahkan ke ${formatModeLabel(valid.value)}.`;
+          break;
+        }
+        case "set_fan_mode": {
+          const valid = validateFanMode(task.actionArgs.mode);
+          if (!valid.ok) throw new Error(valid.error);
+          await setFanMode(valid.value, { isManual: true, durationMinutes: 60, source: "chat" });
+          resultMessage = `Mode kipas diubah ke ${valid.value}.`;
+          break;
+        }
+        case "set_samsung_mode": {
+          const raw = String(task.actionArgs.mode ?? "").toLowerCase();
+          if (raw !== "power-saving" && raw !== "performance" && raw !== "balanced") {
+            throw new Error(`Mode SSD Samsung "${raw}" tidak valid.`);
+          }
+          const mode: SamsungMode = raw;
+          await setSamsungMode(mode);
+          resultMessage = `Mode Samsung SSD diubah ke ${mode}.`;
+          break;
+        }
+        case "free_memory_safe": {
+          const res = await freeUpMemory();
+          resultMessage = res.message;
+          break;
+        }
+        case "set_profile": {
+          const profile =
+            typeof task.actionArgs.profile === "string" &&
+            task.actionArgs.profile.trim()
+              ? task.actionArgs.profile.trim()
+              : null;
+          await setDashboardManualProfile(profile);
+          resultMessage = profile
+            ? `Profil diubah ke ${profile}.`
+            : "Profil dikembalikan ke Otomatis.";
+          break;
+        }
+        case "notify": {
+          const msg =
+            String(task.actionArgs.message ?? "").trim() ||
+            `Pengingat jadwal: ${task.title}`;
+          resultMessage = msg;
+          break;
+        }
+      }
+
+      return { message: resultMessage };
+    },
+  });
+
+  if (guarded.status === "blocked") {
+    if (task.lastResult !== guarded.message) {
+      task.lastResult = guarded.message;
+      saveTasks();
+    }
     return;
   }
 
-  try {
-    let resultMessage = "";
+  task.lastRunAt = new Date().toISOString();
+  task.lastResult = guarded.message;
+  task.conditionMetAt = null;
+  task.executeAt = null;
 
-    switch (task.actionType) {
-      case "set_battery_mode": {
-        const raw = String(task.actionArgs.mode ?? "balanced").toLowerCase();
-        const mode: BatteryMode =
-          raw === "full" || raw === "lifespan" ? raw : "balanced";
-        await setBatteryMode(mode, true, 120, "chat");
-        resultMessage = `Battery Health Charging dipindahkan ke ${formatModeLabel(mode)}.`;
-        break;
-      }
-      case "set_fan_mode": {
-        const raw = String(task.actionArgs.mode ?? "standard").toLowerCase();
-        const mode: FanMode = raw === "performance" ? "performance" : "standard";
-        await setFanMode(mode, { isManual: true, durationMinutes: 60, source: "chat" });
-        resultMessage = `Mode kipas diubah ke ${mode}.`;
-        break;
-      }
-      case "set_samsung_mode": {
-        const raw = String(task.actionArgs.mode ?? "balanced").toLowerCase();
-        const mode: SamsungMode =
-          raw === "power-saving" || raw === "performance" ? raw : "balanced";
-        await setSamsungMode(mode);
-        resultMessage = `Mode Samsung SSD diubah ke ${mode}.`;
-        break;
-      }
-      case "free_memory_safe": {
-        const res = await freeUpMemory();
-        resultMessage = res.message;
-        break;
-      }
-      case "set_profile": {
-        const profile =
-          typeof task.actionArgs.profile === "string" &&
-          task.actionArgs.profile.trim()
-            ? task.actionArgs.profile.trim()
-            : null;
-        await setDashboardManualProfile(profile);
-        resultMessage = profile
-          ? `Profil diubah ke ${profile}.`
-          : "Profil dikembalikan ke Otomatis.";
-        break;
-      }
-      case "notify": {
-        const msg =
-          String(task.actionArgs.message ?? "").trim() ||
-          `Pengingat jadwal: ${task.title}`;
-        resultMessage = msg;
-        break;
-      }
-    }
-
-    task.lastRunAt = new Date().toISOString();
-    task.lastResult = resultMessage;
-    task.conditionMetAt = null;
-    task.executeAt = null;
-
-    if (task.repeat) {
-      task.status = "watching";
-      task.waitingReset = true;
-    } else {
-      task.status = "completed";
-      task.enabled = false;
-    }
-
-    saveTasks();
-    markActionResult(`task:${task.actionType}`, "success", resultMessage);
-    addDecision(`Tugas otomatis selesai (${task.title}): ${resultMessage}`);
-    emitNotice(task.id, `✅ ${resultMessage}`);
-  } catch (error) {
-    const errMsg =
-      error instanceof Error ? error.message : "Eksekusi tugas otomatis gagal.";
-    task.lastRunAt = new Date().toISOString();
-    task.lastResult = `Gagal: ${errMsg}`;
-    task.conditionMetAt = null;
-    task.executeAt = null;
+  if (guarded.status === "failed") {
     task.status = "failed";
     task.enabled = false;
-
     saveTasks();
-    markActionResult(`task:${task.actionType}`, "failed", errMsg);
-    emitNotice(task.id, `⚠️ Tugas "${task.title}" gagal: ${errMsg}`);
+    emitNotice(task.id, `⚠️ Tugas "${task.title}" gagal: ${guarded.message}`);
+    return;
   }
+
+  if (task.repeat) {
+    task.status = "watching";
+    task.waitingReset = true;
+  } else {
+    task.status = "completed";
+    task.enabled = false;
+  }
+
+  saveTasks();
+  addDecision(`Tugas otomatis selesai (${task.title}): ${guarded.message}`);
+  emitNotice(
+    task.id,
+    guarded.status === "dry-run"
+      ? `🧪 ${guarded.message}`
+      : `✅ ${guarded.message}`,
+  );
 }
 
 async function triggerTaskCondition(task: ScheduledTask, reasonDetail: string) {
@@ -556,7 +570,18 @@ export async function evaluateTasks(): Promise<void> {
       // 1. Check any waiting_delay timers first (0 PowerShell cost!)
       for (const task of activeTasks) {
         if (task.status === "waiting_delay" && task.executeAt) {
-          if (now >= Date.parse(task.executeAt)) {
+          const execMs = Date.parse(task.executeAt);
+          if (Number.isFinite(execMs) && now - execMs > 12 * 3600 * 1000) {
+            task.status = "failed";
+            task.enabled = false;
+            task.conditionMetAt = null;
+            task.executeAt = null;
+            task.lastResult =
+              "Jadwal kedaluwarsa (>12 jam melewati waktu eksekusi).";
+            saveTasks();
+            continue;
+          }
+          if (now >= execMs) {
             await executeTaskAction(task);
           }
         }

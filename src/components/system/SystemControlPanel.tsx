@@ -6,6 +6,7 @@ import type {
   InstalledAppEntry,
   LaptopHealthReport,
   MaintenanceItemId,
+  MyAsusPatch,
   SamsungMode,
   ScheduledTask,
   StartupAppStatus,
@@ -60,6 +61,98 @@ export function SystemControlPanel({
   const [startupBusy, setStartupBusy] = useState(false);
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [bridgeFeedback, setBridgeFeedback] = useState("");
+  const [boostBusy, setBoostBusy] = useState(false);
+  const [batterySlider, setBatterySlider] = useState<number>(80);
+  const [dimmingSlider, setDimmingSlider] = useState<number>(100);
+
+  useEffect(() => {
+    if (status?.batteryLimit) {
+      setBatterySlider(status.batteryLimit);
+    } else if (status?.batteryMode) {
+      setBatterySlider(
+        status.batteryMode === "lifespan"
+          ? 60
+          : status.batteryMode === "full"
+            ? 100
+            : 80,
+      );
+    }
+  }, [status?.batteryLimit, status?.batteryMode]);
+
+  useEffect(() => {
+    if (status?.myasus?.oledFlickerFreeDimming !== undefined) {
+      setDimmingSlider(status.myasus.oledFlickerFreeDimming);
+    }
+  }, [status?.myasus?.oledFlickerFreeDimming]);
+
+  const handleRunPcBoost = async () => {
+    if (!window.assistant?.runPcBoost) return;
+    setBoostBusy(true);
+    setPcmFeedback("");
+    try {
+      const msg = await window.assistant.runPcBoost(false);
+      setPcmFeedback(msg);
+      setBridgeFeedback(msg);
+      onSystemChanged?.();
+      void loadTaskManager(true);
+    } catch (err) {
+      const em = err instanceof Error ? err.message : "Gagal menjalankan PC Boost.";
+      setPcmFeedback(em);
+      setBridgeFeedback(em);
+    } finally {
+      setBoostBusy(false);
+    }
+  };
+
+  const handleOpenPcManager = async () => {
+    if (!window.assistant?.openPcManager) return;
+    setBridgeBusy(true);
+    try {
+      const msg = await window.assistant.openPcManager();
+      setPcmFeedback(msg);
+      setBridgeFeedback(msg);
+    } catch (err) {
+      const em = err instanceof Error ? err.message : "Gagal membuka PC Manager.";
+      setPcmFeedback(em);
+      setBridgeFeedback(em);
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
+
+  const applyMyAsus = async (patch: MyAsusPatch) => {
+    if (!window.assistant?.updateMyAsusControls) return;
+    setBridgeBusy(true);
+    setBridgeFeedback("");
+    try {
+      const msg = await window.assistant.updateMyAsusControls(patch);
+      setBridgeFeedback(msg);
+      onSystemChanged?.();
+    } catch (err) {
+      setBridgeFeedback(
+        err instanceof Error ? err.message : "Gagal mengubah pengaturan ASUS.",
+      );
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
+
+  const handleSetControlMode = async (mode: "auto" | "manual") => {
+    if (!window.assistant?.setControlMode) return;
+    setBridgeBusy(true);
+    setBridgeFeedback("");
+    try {
+      const msg = await window.assistant.setControlMode(mode);
+      setBridgeFeedback(msg);
+      onSystemChanged?.();
+    } catch (err) {
+      setBridgeFeedback(
+        err instanceof Error ? err.message : "Gagal mengubah mode kontrol.",
+      );
+    } finally {
+      setBridgeBusy(false);
+    }
+  };
 
   useEffect(() => setDraft(settings), [settings]);
 
@@ -627,7 +720,9 @@ export function SystemControlPanel({
                   <strong>
                     {status.activeOverrides.fan.mode === "performance"
                       ? "Performance"
-                      : "Standard"}
+                      : status.activeOverrides.fan.mode === "whisper"
+                        ? "Whisper"
+                        : "Standard"}
                   </strong>{" "}
                   {status.activeOverrides.fan.source === "ghelper"
                     ? "(sinkron G-Helper · "
@@ -935,10 +1030,9 @@ export function SystemControlPanel({
         <div className="mt-2 grid grid-cols-2 gap-1.5">
           <button
             type="button"
-            onClick={() =>
-              void window.assistant?.openPcManager().then(setPcmFeedback)
-            }
-            className="rounded-lg border border-sky-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50"
+            disabled={bridgeBusy}
+            onClick={() => void handleOpenPcManager()}
+            className="rounded-lg border border-sky-200 bg-white px-2 py-1.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-50 disabled:opacity-50"
           >
             Buka PC Manager
           </button>
@@ -953,12 +1047,11 @@ export function SystemControlPanel({
           </button>
           <button
             type="button"
-            onClick={() =>
-              void window.assistant?.runPcBoost(false).then(setPcmFeedback)
-            }
-            className="rounded-lg bg-sky-600 px-2 py-1.5 text-[10px] font-semibold text-white hover:bg-sky-700"
+            disabled={boostBusy}
+            onClick={() => void handleRunPcBoost()}
+            className="rounded-lg bg-sky-600 px-2 py-1.5 text-[10px] font-semibold text-white hover:bg-sky-700 disabled:opacity-50"
           >
-            Boost RAM Aman
+            {boostBusy ? "Boosting..." : "⚡ Boost PC (RAM + Temp)"}
           </button>
           <button
             type="button"
@@ -1457,7 +1550,117 @@ export function SystemControlPanel({
         Ringankan RAM sekarang
       </button>
 
+      {/* Global Control Mode Switch: Otomatis (Omni) <-> Manual (Synced Live 2-Way with G-Helper) */}
+      <div className="mt-3 rounded-xl border border-indigo-200 bg-white p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Mode Kontrol Global (Omni ↔ G-Helper)
+            </p>
+            <p className="text-[10px] text-slate-500">
+              {status?.controlMode === "manual"
+                ? "Mode Manual: Anda bebas atur dari Omni chat maupun G-Helper tanpa tertimpa Auto."
+                : "Mode Otomatis: Omni adaptif mengatur kipas, baterai & refresh rate secara sinkron."}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold ${
+              status?.ghelperLiveConnected
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-slate-100 text-slate-500"
+            }`}
+          >
+            {status?.ghelperLiveConnected ? "Live IPC ●" : "Standby"}
+          </span>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy}
+            onClick={() => void handleSetControlMode("auto")}
+            className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+              status?.controlMode !== "manual"
+                ? "bg-emerald-600 text-white"
+                : "border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            🤖 Otomatis
+          </button>
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy}
+            onClick={() => void handleSetControlMode("manual")}
+            className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+              status?.controlMode === "manual"
+                ? "bg-amber-600 text-white"
+                : "border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            🎛️ Manual
+          </button>
+        </div>
+      </div>
+
+      {/* PC Boost & Microsoft PC Manager Quick Card (2-Way Synced with G-Helper) */}
+      <div className="mt-3 rounded-xl border border-emerald-200 bg-gradient-to-br from-emerald-50/90 to-sky-50/80 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-900">
+              ⚡ PC Boost &amp; Microsoft PC Manager
+            </p>
+            <p className="text-[10px] text-slate-600">
+              RAM {status ? `${status.memoryUsedPercent}%` : "-"} · Temp{" "}
+              {tmSnapshot ? `${tmSnapshot.tempJunkMb} MB` : "..."} ·{" "}
+              {status?.pcManager?.installed
+                ? `PC Manager ${status.pcManager.serviceRunning || status.pcManager.appOpen ? "Aktif" : "Siap"}`
+                : "Native Boost"}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold ${
+              status?.pcManager?.serviceRunning || status?.pcManager?.appOpen
+                ? "bg-emerald-100 text-emerald-700"
+                : "bg-slate-100 text-slate-500"
+            }`}
+          >
+            {status?.pcManager?.serviceRunning || status?.pcManager?.appOpen
+              ? "PC Manager ●"
+              : "Sync Ready"}
+          </span>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={isBusy || boostBusy}
+            onClick={() => void handleRunPcBoost()}
+            className="rounded-lg bg-emerald-600 py-2 text-[11px] font-bold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {boostBusy ? "Sedang Boost..." : "⚡ Boost PC Sekarang"}
+          </button>
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy}
+            onClick={() => void handleOpenPcManager()}
+            className="rounded-lg border border-sky-300 bg-white py-2 text-[11px] font-semibold text-sky-700 transition hover:bg-sky-50 disabled:opacity-50"
+          >
+            Buka PC Manager
+          </button>
+        </div>
+        {status?.lastBoost && (
+          <p className="mt-1.5 rounded-lg bg-white/80 px-2 py-1 text-[9.5px] leading-snug text-slate-700">
+            {status.lastBoost.message}
+          </p>
+        )}
+      </div>
+
       <ControlGroup label={`Fan: ${status?.fanMode ?? "-"}`}>
+        <ControlButton
+          active={status?.fanMode === "whisper"}
+          disabled={isBusy}
+          onClick={() => onSetFanMode("whisper")}
+        >
+          Whisper
+        </ControlButton>
         <ControlButton
           active={status?.fanMode === "standard"}
           disabled={isBusy}
@@ -1474,29 +1677,67 @@ export function SystemControlPanel({
         </ControlButton>
       </ControlGroup>
 
-      <ControlGroup label={`Battery: ${status?.batteryMode ?? "-"}`}>
+      <ControlGroup label={`Battery Charge Limit: ${batterySlider}%`}>
         <ControlButton
-          active={status?.batteryMode === "full"}
+          active={batterySlider >= 95}
           disabled={isBusy}
           onClick={() => onSetBatteryMode("full")}
         >
           100%
         </ControlButton>
         <ControlButton
-          active={status?.batteryMode === "balanced"}
+          active={batterySlider >= 70 && batterySlider < 95}
           disabled={isBusy}
           onClick={() => onSetBatteryMode("balanced")}
         >
           80%
         </ControlButton>
         <ControlButton
-          active={status?.batteryMode === "lifespan"}
+          active={batterySlider < 70}
           disabled={isBusy}
           onClick={() => onSetBatteryMode("lifespan")}
         >
           60%
         </ControlButton>
       </ControlGroup>
+      <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5">
+        <span className="text-[9.5px] font-medium text-slate-500">40%</span>
+        <input
+          type="range"
+          min={40}
+          max={100}
+          step={5}
+          value={batterySlider}
+          disabled={isBusy || bridgeBusy}
+          onChange={(e) => setBatterySlider(Number(e.target.value))}
+          onMouseUp={async () => {
+            if (!window.assistant?.setBatteryLimit) return;
+            setBridgeBusy(true);
+            try {
+              const msg = await window.assistant.setBatteryLimit(batterySlider);
+              setBridgeFeedback(msg);
+              onSystemChanged?.();
+            } finally {
+              setBridgeBusy(false);
+            }
+          }}
+          onTouchEnd={async () => {
+            if (!window.assistant?.setBatteryLimit) return;
+            setBridgeBusy(true);
+            try {
+              const msg = await window.assistant.setBatteryLimit(batterySlider);
+              setBridgeFeedback(msg);
+              onSystemChanged?.();
+            } finally {
+              setBridgeBusy(false);
+            }
+          }}
+          className="h-1.5 flex-1 cursor-pointer accent-sky-600"
+        />
+        <span className="w-8 text-right text-[10px] font-bold text-slate-700">
+          {batterySlider}%
+        </span>
+      </div>
 
       {/* Ekosistem ASUS: G-Helper 2-Way Sync, OLED 60/120 Hz & AI Studio Camera */}
       <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50/70 p-3">
@@ -1540,10 +1781,34 @@ export function SystemControlPanel({
         </div>
 
         {(status?.display?.supportedHz?.length ?? 0) >= 2 && (
-          <div className="mt-2 flex items-center gap-1.5">
+          <div className="mt-2 flex flex-wrap items-center gap-1.5">
             <span className="text-[10px] font-medium text-slate-600">
-              Refresh Rate:
+              Screen:
             </span>
+            <button
+              type="button"
+              disabled={isBusy || bridgeBusy}
+              onClick={async () => {
+                if (!window.assistant?.setAutoRefreshRate) return;
+                setBridgeBusy(true);
+                setBridgeFeedback("");
+                try {
+                  const next = !status?.display?.autoRefreshRateEnabled;
+                  const msg = await window.assistant.setAutoRefreshRate(next);
+                  setBridgeFeedback(msg);
+                  onSystemChanged?.();
+                } finally {
+                  setBridgeBusy(false);
+                }
+              }}
+              className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
+                status?.display?.autoRefreshRateEnabled
+                  ? "bg-emerald-600 text-white"
+                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Auto
+            </button>
             {status!.display!.supportedHz.map((hz) => (
               <button
                 key={hz}
@@ -1568,9 +1833,12 @@ export function SystemControlPanel({
                   }
                 }}
                 className={`rounded-md px-2 py-1 text-[10px] font-semibold transition ${
-                  status?.display?.currentHz === hz
+                  status?.display?.currentHz === hz &&
+                  !status?.display?.autoRefreshRateEnabled
                     ? "bg-sky-600 text-white"
-                    : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                    : status?.display?.currentHz === hz
+                      ? "border border-sky-400 bg-sky-50 text-sky-700"
+                      : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
                 }`}
               >
                 {hz} Hz
@@ -1630,11 +1898,393 @@ export function SystemControlPanel({
           </button>
         </div>
 
+        {/* Full MyASUS + OLED Care + Input + Keyboard Sleep + AI Camera Controls (2-Way Synced with G-Helper) */}
+        {status?.myasus && (
+          <div className="mt-2.5 space-y-2 border-t border-sky-200/80 pt-2.5">
+            <p className="text-[11px] font-semibold text-slate-800">
+              Kontrol MyASUS &amp; OLED Care (Sinkron 2 Arah)
+            </p>
+
+            {/* Quick Toggles Grid */}
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={bridgeBusy}
+                onClick={() =>
+                  void applyMyAsus({
+                    touchpadEnabled: !status.myasus!.touchpadEnabled,
+                  })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                  status.myasus.touchpadEnabled
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    : "border-red-300 bg-red-50 text-red-700"
+                }`}
+              >
+                Touchpad: {status.myasus.touchpadEnabled ? "Unlock" : "Locked"}
+              </button>
+              <button
+                type="button"
+                disabled={bridgeBusy}
+                onClick={() =>
+                  void applyMyAsus({ fnLock: !status.myasus!.fnLock })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                  status.myasus.fnLock
+                    ? "border-sky-400 bg-sky-600 text-white"
+                    : "border-slate-300 bg-white text-slate-700"
+                }`}
+              >
+                Fn Key: {status.myasus.fnLock ? "Locked Fn" : "Normal Fn"}
+              </button>
+              <button
+                type="button"
+                disabled={bridgeBusy}
+                onClick={() =>
+                  void applyMyAsus({
+                    tru2lifeEnabled: !status.myasus!.tru2lifeEnabled,
+                  })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                  status.myasus.tru2lifeEnabled
+                    ? "border-indigo-400 bg-indigo-600 text-white"
+                    : "border-slate-300 bg-white text-slate-700"
+                }`}
+              >
+                Tru2Life: {status.myasus.tru2lifeEnabled ? "ON" : "OFF"}
+              </button>
+              <button
+                type="button"
+                disabled={bridgeBusy}
+                onClick={() =>
+                  void applyMyAsus({
+                    targetModeEnabled: !status.myasus!.targetModeEnabled,
+                  })
+                }
+                className={`rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition ${
+                  status.myasus.targetModeEnabled
+                    ? "border-violet-400 bg-violet-600 text-white"
+                    : "border-slate-300 bg-white text-slate-700"
+                }`}
+              >
+                Target Mode: {status.myasus.targetModeEnabled ? "ON" : "OFF"}
+              </button>
+            </div>
+
+            {/* OLED Care */}
+            <div className="rounded-lg bg-white/90 p-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold text-slate-700">
+                  ASUS OLED Care
+                </span>
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[8px] font-semibold text-emerald-700">
+                  Pixel Shift: Permanen ON
+                </span>
+              </div>
+              <div className="mt-1.5 grid grid-cols-3 gap-1">
+                <button
+                  type="button"
+                  disabled={bridgeBusy}
+                  onClick={() =>
+                    void applyMyAsus({
+                      oledPixelRefresh: !status.myasus!.oledPixelRefresh,
+                    })
+                  }
+                  className={`rounded-md px-1.5 py-1 text-[9px] font-semibold ${
+                    status.myasus.oledPixelRefresh
+                      ? "bg-sky-600 text-white"
+                      : "border border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  Pixel Refresh
+                </button>
+                <button
+                  type="button"
+                  disabled={bridgeBusy}
+                  onClick={() =>
+                    void applyMyAsus({
+                      oledTaskbarAutohide: !status.myasus!.oledTaskbarAutohide,
+                    })
+                  }
+                  className={`rounded-md px-1.5 py-1 text-[9px] font-semibold ${
+                    status.myasus.oledTaskbarAutohide
+                      ? "bg-sky-600 text-white"
+                      : "border border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  Auto-Hide Bar
+                </button>
+                <button
+                  type="button"
+                  disabled={bridgeBusy}
+                  onClick={() =>
+                    void applyMyAsus({
+                      oledTaskbarTransparency:
+                        !status.myasus!.oledTaskbarTransparency,
+                    })
+                  }
+                  className={`rounded-md px-1.5 py-1 text-[9px] font-semibold ${
+                    status.myasus.oledTaskbarTransparency
+                      ? "bg-sky-600 text-white"
+                      : "border border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  Transparan
+                </button>
+              </div>
+              <div className="mt-2 space-y-1.5 border-t border-slate-100 pt-1.5">
+                <div className="flex items-center gap-2">
+                  <span className="text-[9.5px] font-medium text-slate-600">
+                    Dimming:
+                  </span>
+                  <input
+                    type="range"
+                    min={10}
+                    max={100}
+                    step={5}
+                    value={dimmingSlider}
+                    disabled={bridgeBusy}
+                    onChange={(e) => setDimmingSlider(Number(e.target.value))}
+                    onMouseUp={() =>
+                      void applyMyAsus({ oledFlickerFreeDimming: dimmingSlider })
+                    }
+                    onTouchEnd={() =>
+                      void applyMyAsus({ oledFlickerFreeDimming: dimmingSlider })
+                    }
+                    className="h-1.5 flex-1 cursor-pointer accent-sky-600"
+                  />
+                  <span className="w-8 text-right text-[9.5px] font-bold text-slate-700">
+                    {dimmingSlider}%
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="text-[9px] font-medium text-slate-500">
+                    Visual Mode
+                    <select
+                      value={status.myasus.visualMode || "default"}
+                      disabled={bridgeBusy}
+                      onChange={(e) =>
+                        void applyMyAsus({ visualMode: e.target.value })
+                      }
+                      className="mt-0.5 w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[9.5px] font-semibold text-slate-700"
+                    >
+                      <option value="default">Default</option>
+                      <option value="vivid">Vivid</option>
+                      <option value="manual">Manual</option>
+                      <option value="eyecare">Eyecare</option>
+                      <option value="ereading">E-Reading</option>
+                    </select>
+                  </label>
+                  <label className="text-[9px] font-medium text-slate-500">
+                    Color Gamut
+                    <select
+                      value={status.myasus.colorGamut || "native"}
+                      disabled={bridgeBusy}
+                      onChange={(e) =>
+                        void applyMyAsus({ colorGamut: e.target.value })
+                      }
+                      className="mt-0.5 w-full rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-[9.5px] font-semibold text-slate-700"
+                    >
+                      <option value="native">Native</option>
+                      <option value="srgb">sRGB</option>
+                      <option value="dcip3">DCI-P3</option>
+                      <option value="displayp3">Display P3</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Keyboard Backlight Sleep Mode */}
+            <div className="rounded-lg bg-white/90 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-semibold text-slate-700">
+                  Keyboard Backlight Sleep
+                </span>
+                <select
+                  value={status.myasus.kbdBacklightTimeoutMinutes}
+                  disabled={
+                    bridgeBusy ||
+                    status.myasus.kbdBacklightSleepMode === "never"
+                  }
+                  onChange={(e) =>
+                    void applyMyAsus({
+                      kbdBacklightTimeoutMinutes: Number(e.target.value),
+                    })
+                  }
+                  className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[9px] text-slate-700"
+                >
+                  {[1, 3, 5, 10, 15, 30].map((m) => (
+                    <option key={m} value={m}>
+                      {m} menit
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="mt-1.5 grid grid-cols-3 gap-1">
+                {[
+                  { id: "never", label: "Selalu Nyala" },
+                  { id: "ac_and_battery", label: "AC + Baterai" },
+                  { id: "battery_only", label: "Baterai Saja" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={bridgeBusy}
+                    onClick={() =>
+                      void applyMyAsus({ kbdBacklightSleepMode: opt.id })
+                    }
+                    className={`rounded-md px-1.5 py-1 text-[9px] font-semibold ${
+                      status.myasus!.kbdBacklightSleepMode === opt.id
+                        ? "bg-slate-900 text-white"
+                        : "border border-slate-200 bg-slate-50 text-slate-600"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* AI Studio Camera Effects + Audio Mute & MyASUS Noise-Canceling */}
+            <div className="rounded-lg bg-white/90 p-2">
+              <span className="block text-[10px] font-semibold text-slate-700">
+                AI Studio Camera Efek (Sinkron Config)
+              </span>
+              <div className="mt-1 grid grid-cols-4 gap-1">
+                {[
+                  { id: "off", label: "Off" },
+                  { id: "lighting", label: "Lighting" },
+                  { id: "blur", label: "Blur" },
+                  { id: "motion_tracking", label: "Tracking" },
+                ].map((cam) => (
+                  <button
+                    key={cam.id}
+                    type="button"
+                    disabled={bridgeBusy}
+                    onClick={() => void applyMyAsus({ aiCameraMode: cam.id })}
+                    className={`rounded-md px-1 py-1 text-[9px] font-semibold ${
+                      status.myasus!.aiCameraMode === cam.id
+                        ? "bg-violet-600 text-white"
+                        : "border border-slate-200 bg-slate-50 text-slate-600"
+                    }`}
+                  >
+                    {cam.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="mt-2 border-t border-slate-100 pt-1.5">
+                <span className="block text-[10px] font-semibold text-slate-700">
+                  Audio &amp; AI Noise-Canceling (Sinkron 2 Arah)
+                </span>
+                <div className="mt-1 grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={bridgeBusy}
+                    onClick={() =>
+                      void applyMyAsus({ micMuted: !status.myasus!.micMuted })
+                    }
+                    className={`rounded-md border px-2 py-1 text-[9.5px] font-semibold transition ${
+                      status.myasus.micMuted
+                        ? "border-red-300 bg-red-50 text-red-700"
+                        : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    }`}
+                  >
+                    Mic: {status.myasus.micMuted ? "Muted" : "Aktif"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bridgeBusy}
+                    onClick={() =>
+                      void applyMyAsus({
+                        speakerMuted: !status.myasus!.speakerMuted,
+                      })
+                    }
+                    className={`rounded-md border px-2 py-1 text-[9.5px] font-semibold transition ${
+                      status.myasus.speakerMuted
+                        ? "border-red-300 bg-red-50 text-red-700"
+                        : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                    }`}
+                  >
+                    Speaker: {status.myasus.speakerMuted ? "Muted" : "Aktif"}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[9px] text-slate-500">
+                  MyASUS Realtek APO · AI Mic:{" "}
+                  <strong>{status.myasus.aiNoiseCancelingMic}</strong> · AI
+                  Speaker:{" "}
+                  <strong>
+                    {status.myasus.aiNoiseCancelingSpeaker ? "ON" : "OFF"}
+                  </strong>
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {bridgeFeedback && (
           <p className="mt-1.5 text-[10px] leading-snug text-sky-800">
             {bridgeFeedback}
           </p>
         )}
+      </div>
+
+      {/* Custom Apps & System Tools (Sinkron dengan G-Helper Omni + AI MCP Operator) */}
+      <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold text-slate-800">
+              Custom Apps &amp; System Tools (AI Operator)
+            </p>
+            <p className="text-[10px] text-slate-500">
+              Concat &amp; FigCraft siap dioperasikan langsung via Chat Omni (MCP) · 0 MB RAM saat ditutup
+            </p>
+          </div>
+        </div>
+        <div className="mt-2 grid grid-cols-3 gap-1.5">
+          {[
+            { id: "concat", label: "Concat (MCP)", cls: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100" },
+            { id: "figcraft", label: "FigCraft (MCP)", cls: "border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100" },
+            { id: "live_wallpaper", label: "Live Wallpaper", cls: "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100" },
+            { id: "yogurt", label: "Yogurt", cls: "border-pink-200 bg-pink-50 text-pink-700 hover:bg-pink-100" },
+            { id: "system_informer", label: "Sys Informer", cls: "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100" },
+            { id: "crystaldiskinfo", label: "CrystalDisk", cls: "border-cyan-200 bg-cyan-50 text-cyan-800 hover:bg-cyan-100" },
+            { id: "bottom", label: "bottom (btm)", cls: "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" },
+            { id: "yazi", label: "Yazi (Files)", cls: "border-yellow-300 bg-yellow-50 text-yellow-800 hover:bg-yellow-100" },
+            { id: "rclone", label: "rclone CLI", cls: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100" },
+          ].map((tool) => (
+            <button
+              key={tool.id}
+              type="button"
+              disabled={isBusy || bridgeBusy}
+              onClick={async () => {
+                if (!window.assistant?.openCustomTool) return;
+                setBridgeBusy(true);
+                try {
+                  setBridgeFeedback(await window.assistant.openCustomTool(tool.id));
+                } catch (err) {
+                  setBridgeFeedback(
+                    err instanceof Error ? err.message : `Gagal membuka ${tool.label}.`,
+                  );
+                } finally {
+                  setBridgeBusy(false);
+                }
+              }}
+              className={`rounded-lg border px-2 py-1.5 text-[10px] font-semibold transition disabled:opacity-50 ${tool.cls}`}
+            >
+              {tool.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={isBusy || bridgeBusy}
+            onClick={() => void window.assistant?.openTaskManager().then(setBridgeFeedback)}
+            className="col-span-3 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-[10px] font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
+          >
+            Windows Task Manager
+          </button>
+        </div>
       </div>
 
       <div className="mt-3 rounded-xl border border-slate-200 bg-white p-3">

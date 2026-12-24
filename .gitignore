@@ -7,6 +7,7 @@ release
 .vite
 *.log
 .codex-remote-attachments/
+g-helper-omni/
 
 # Environment & Secrets (NEVER commit API keys or local .env files)
 .env

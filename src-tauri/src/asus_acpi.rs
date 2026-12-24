@@ -29,14 +29,34 @@ pub const DEV_BATTERY_LIMIT: u32 = 0x0012_0057;
 pub const DEV_FAN_RPM_CPU: u32 = 0x0011_0013;
 pub const DEV_FAN_RPM_ALT: u32 = 0x0011_0012;
 pub const DEV_TEMP_CPU: u32 = 0x0012_0094;
+pub const DEV_FN_LOCK: u32 = 0x0010_0023;
 
 const MYASUS_UWP_INI: &str = r"C:\ProgramData\ASUS\MyASUS\UWPValue.ini";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FanMode {
+    Whisper,
     Standard,
     Performance,
+}
+
+impl FanMode {
+    pub fn from_str_lenient(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "performance" | "turbo" | "full" | "fast" => FanMode::Performance,
+            "whisper" | "silent" | "quiet" | "senyap" => FanMode::Whisper,
+            _ => FanMode::Standard,
+        }
+    }
+
+    pub fn label_id(self) -> &'static str {
+        match self {
+            FanMode::Whisper => "Whisper / Silent",
+            FanMode::Standard => "Standard / Balanced",
+            FanMode::Performance => "Performance / Turbo",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,9 +196,19 @@ pub fn acpi_is_available() -> bool {
 pub fn read_acpi_fan_mode() -> Option<FanMode> {
     match acpi_device_get_raw(DEV_VIVO_THERMAL_POLICY)? {
         2 => Some(FanMode::Performance),
-        0 | 1 => Some(FanMode::Standard),
+        1 => Some(FanMode::Whisper),
+        0 => Some(FanMode::Standard),
         _ => None,
     }
+}
+
+pub fn read_acpi_fn_lock() -> Option<bool> {
+    acpi_device_get_raw(DEV_FN_LOCK).map(|v| v != 0)
+}
+
+pub fn set_acpi_fn_lock(locked: bool) -> Result<(), String> {
+    acpi_device_set(DEV_FN_LOCK, if locked { 1 } else { 0 })?;
+    Ok(())
 }
 
 pub fn read_acpi_battery_mode() -> Option<BatteryMode> {
@@ -276,6 +306,7 @@ fn read_myasus_log_fan_rpm() -> Option<f32> {
 pub fn set_acpi_fan_mode(mode: FanMode) -> Result<(), String> {
     let val = match mode {
         FanMode::Performance => 2,
+        FanMode::Whisper => 1,
         FanMode::Standard => 0,
     };
     acpi_device_set(DEV_VIVO_THERMAL_POLICY, val)?;
@@ -290,6 +321,21 @@ pub fn set_acpi_battery_mode(mode: BatteryMode) -> Result<(), String> {
     };
     acpi_device_set(DEV_BATTERY_LIMIT, val)?;
     Ok(())
+}
+
+pub fn read_acpi_battery_limit() -> Option<u32> {
+    let val = acpi_device_get_raw(DEV_BATTERY_LIMIT)?;
+    if (40..=100).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+pub fn set_acpi_battery_limit(limit: u32) -> Result<u32, String> {
+    let clamped = limit.clamp(40, 100);
+    acpi_device_set(DEV_BATTERY_LIMIT, clamped)?;
+    Ok(clamped)
 }
 
 /* ============================================================================
@@ -336,11 +382,12 @@ pub fn find_ai_studio_camera_exe() -> Option<PathBuf> {
 }
 
 /// Verified mapping against seerge/g-helper `AsusACPI.cs`:
-///   G-Helper config.json `performance_mode`: 0=Balanced, 1=Turbo/Performance, 2=Silent
+///   G-Helper config.json `performance_mode`: 0=Balanced, 1=Turbo/Performance, 2=Silent/Whisper
 pub fn ghelper_perf_to_fan(perf: i64) -> Option<FanMode> {
     match perf {
         1 | 3 => Some(FanMode::Performance),
-        0 | 2 => Some(FanMode::Standard),
+        2 => Some(FanMode::Whisper),
+        0 => Some(FanMode::Standard),
         _ => None,
     }
 }
@@ -348,6 +395,7 @@ pub fn ghelper_perf_to_fan(perf: i64) -> Option<FanMode> {
 pub fn fan_to_ghelper_perf(mode: FanMode) -> i64 {
     match mode {
         FanMode::Performance => 1,
+        FanMode::Whisper => 2,
         FanMode::Standard => 0,
     }
 }
@@ -593,6 +641,7 @@ pub fn sync_myasus_ini(fan: Option<FanMode>, battery: Option<BatteryMode>) {
     if let Some(fm) = fan {
         let val = match fm {
             FanMode::Performance => "2",
+            FanMode::Whisper => "1",
             FanMode::Standard => "0",
         };
         if replace_ini_section_value(&mut content, "[FanProfile]", val) {
@@ -665,8 +714,9 @@ mod tests {
     fn verify_ghelper_mode_mappings() {
         assert_eq!(ghelper_perf_to_fan(0), Some(FanMode::Standard));
         assert_eq!(ghelper_perf_to_fan(1), Some(FanMode::Performance));
-        assert_eq!(ghelper_perf_to_fan(2), Some(FanMode::Standard));
+        assert_eq!(ghelper_perf_to_fan(2), Some(FanMode::Whisper));
         assert_eq!(fan_to_ghelper_perf(FanMode::Performance), 1);
+        assert_eq!(fan_to_ghelper_perf(FanMode::Whisper), 2);
         assert_eq!(fan_to_ghelper_perf(FanMode::Standard), 0);
 
         assert_eq!(ghelper_battery_to_mode(Some(80), Some(0)), Some(BatteryMode::Balanced));

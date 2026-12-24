@@ -20,6 +20,8 @@ const APPROVED_RUN_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const STARTUP_VALUE_NAME: &str = "Omni Assistant";
 const ELEVATED_TASK_NAME: &str = "OmniAssistantAutoStart";
+pub const APPROVAL_TTL_SECS: i64 = 300;
+pub const DEFAULT_TEMP_MIN_AGE_SECS: u64 = 24 * 3600;
 
 const PROTECTED_PROCESSES: &[&str] = &[
     "system",
@@ -94,7 +96,7 @@ pub struct InstalledAppEntry {
     pub source: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PcManagerStatus {
     pub installed: bool,
@@ -132,6 +134,8 @@ pub struct PendingApproval {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result_message: Option<String>,
     pub created_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_at: Option<String>,
 }
@@ -642,12 +646,7 @@ pub fn get_task_manager_snapshot() -> TaskManagerSnapshot {
     let (temp_junk_mb, temp_junk_files) = scan_temp_dir_stats();
 
     TaskManagerSnapshot {
-        pc_manager: PcManagerStatus {
-            installed: false,
-            service_running: false,
-            app_open: false,
-            package_family_name: None,
-        },
+        pc_manager: crate::hardware::detect_pc_manager_status(),
         top_processes: procs,
         startup_apps: list_startup_apps_native(),
         temp_junk_mb,
@@ -706,8 +705,166 @@ pub fn list_installed_apps_native(query: Option<&str>) -> Vec<InstalledAppEntry>
 }
 
 /* ============================================================================
- * Safe User-Approval Gate
+ * Safe User-Approval Gate (Bound Process Identity + Expiration + Safe Temp Age)
  * ============================================================================ */
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub name: String,
+    pub start_time: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TempCleanupStats {
+    pub removed_files: usize,
+    pub removed_dirs: usize,
+    pub freed_bytes: u64,
+    pub skipped_recent: usize,
+    pub skipped_symlinks: usize,
+    pub skipped_locked: usize,
+    #[allow(dead_code)]
+    pub dry_run: bool,
+}
+
+impl TempCleanupStats {
+    pub fn freed_mb(&self) -> f64 {
+        ((self.freed_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0
+    }
+}
+
+fn normalize_proc_stem(name: &str) -> String {
+    let low = name.trim().to_ascii_lowercase();
+    low.strip_suffix(".exe").unwrap_or(&low).to_string()
+}
+
+/// Verifies that a target PID still resolves to the exact non-protected process
+/// identity (name + start_time) captured when user approval was requested.
+pub fn verify_bound_process_identity(
+    processes: &[ProcessIdentity],
+    want_pid: u32,
+    expected_name: &str,
+    expected_start_time: Option<u64>,
+) -> Result<ProcessIdentity, String> {
+    if is_protected_process(expected_name) {
+        return Err(format!(
+            "Proses sistem '{expected_name}' dilindungi dan tidak boleh dihentikan."
+        ));
+    }
+    let found = processes
+        .iter()
+        .find(|p| p.pid == want_pid)
+        .ok_or_else(|| format!("Proses PID {want_pid} ('{expected_name}') sudah tidak berjalan."))?;
+
+    if is_protected_process(&found.name) {
+        return Err(format!(
+            "PID {want_pid} saat ini merujuk ke proses sistem dilindungi '{}'; eksekusi dibatalkan.",
+            found.name
+        ));
+    }
+
+    let expected_stem = normalize_proc_stem(expected_name);
+    let actual_stem = normalize_proc_stem(&found.name);
+    if !expected_stem.is_empty() && expected_stem != actual_stem {
+        return Err(format!(
+            "Identitas PID {want_pid} berubah (disetujui: '{expected_name}', aktual: '{}'); eksekusi dibatalkan demi keamanan.",
+            found.name
+        ));
+    }
+
+    if let Some(bound_start) = expected_start_time {
+        if found.start_time != bound_start {
+            return Err(format!(
+                "PID {want_pid} telah dipakai ulang oleh proses baru (start_time berubah); silakan buat permintaan izin baru."
+            ));
+        }
+    }
+
+    Ok(found.clone())
+}
+
+/// Safe `%TEMP%` cleaner: skips symlinks, skips files/folders modified within `min_age_secs`,
+/// never calls blind `remove_dir_all`, and supports `dry_run` preview mode.
+pub fn clean_temp_dir_safe(dir: &Path, min_age_secs: u64, dry_run: bool) -> TempCleanupStats {
+    let mut stats = TempCleanupStats {
+        dry_run,
+        ..TempCleanupStats::default()
+    };
+    let now = std::time::SystemTime::now();
+    let min_age = std::time::Duration::from_secs(min_age_secs);
+
+    fn walk_clean(
+        dir: &Path,
+        depth: u8,
+        now: std::time::SystemTime,
+        min_age: std::time::Duration,
+        dry_run: bool,
+        stats: &mut TempCleanupStats,
+    ) {
+        if depth > 3 {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(sym_meta) = fs::symlink_metadata(&path) else {
+                stats.skipped_locked += 1;
+                continue;
+            };
+            if sym_meta.file_type().is_symlink() {
+                stats.skipped_symlinks += 1;
+                continue;
+            }
+            let age = sym_meta
+                .modified()
+                .ok()
+                .and_then(|m| now.duration_since(m).ok());
+            let is_old_enough = age.is_some_and(|d| d >= min_age);
+
+            if sym_meta.is_file() {
+                if !is_old_enough {
+                    stats.skipped_recent += 1;
+                    continue;
+                }
+                let sz = sym_meta.len();
+                if dry_run {
+                    stats.removed_files += 1;
+                    stats.freed_bytes = stats.freed_bytes.saturating_add(sz);
+                } else if fs::remove_file(&path).is_ok() {
+                    stats.removed_files += 1;
+                    stats.freed_bytes = stats.freed_bytes.saturating_add(sz);
+                } else {
+                    stats.skipped_locked += 1;
+                }
+            } else if sym_meta.is_dir() {
+                walk_clean(&path, depth + 1, now, min_age, dry_run, stats);
+                if is_old_enough && !dry_run {
+                    let is_empty = fs::read_dir(&path)
+                        .ok()
+                        .map(|mut it| it.next().is_none())
+                        .unwrap_or(false);
+                    if is_empty && fs::remove_dir(&path).is_ok() {
+                        stats.removed_dirs += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    walk_clean(dir, 0, now, min_age, dry_run, &mut stats);
+    stats
+}
+
+fn is_approval_expired(expires_at: Option<&str>, now: chrono::DateTime<Utc>) -> bool {
+    let Some(exp_str) = expires_at else {
+        return false;
+    };
+    chrono::DateTime::parse_from_rfc3339(exp_str)
+        .map(|dt| now > dt.with_timezone(&Utc))
+        .unwrap_or(true)
+}
 
 pub struct ApprovalGate {
     items: Vec<PendingApproval>,
@@ -729,18 +886,117 @@ impl ApprovalGate {
     }
 
     pub fn request(&mut self, input: RequestApprovalInput, app: Option<&AppHandle>) -> PendingApproval {
+        let now = Utc::now();
+        let mut payload = input.payload.unwrap_or_else(|| json!({}));
+
+        // Immediately block critical Windows system processes & bind PID -> (name, start_time)
+        if input.action_type == "end_process" || input.action_type == "set_process_priority" {
+            let requested_name = payload["processName"]
+                .as_str()
+                .unwrap_or(&input.target)
+                .trim()
+                .to_string();
+            if is_protected_process(&requested_name) {
+                let rejected = PendingApproval {
+                    id: format!("appr-{:x}-{}", now.timestamp_millis(), self.items.len() + 1),
+                    action_type: input.action_type,
+                    title: input.title,
+                    target: input.target.clone(),
+                    reason: input.reason,
+                    risk: input.risk.unwrap_or_else(|| "high".to_string()),
+                    via_pc_manager: input.via_pc_manager,
+                    payload,
+                    status: "rejected".to_string(),
+                    result_message: Some(format!(
+                        "Proses sistem penting '{}' dilindungi dan tidak boleh diubah/ditutup.",
+                        input.target
+                    )),
+                    created_at: now.to_rfc3339(),
+                    expires_at: None,
+                    resolved_at: Some(now.to_rfc3339()),
+                };
+                self.items.insert(0, rejected.clone());
+                self.items.truncate(20);
+                self.emit_update(app);
+                return rejected;
+            }
+
+            if let Some(want_pid) = payload["pid"].as_u64().map(|p| p as u32) {
+                let mut sys = System::new();
+                sys.refresh_processes(ProcessesToUpdate::All, true);
+                let live_proc = sys.processes().iter().find(|(p, _)| p.as_u32() == want_pid);
+                match live_proc {
+                    Some((_, info)) => {
+                        let actual_name = info.name().to_string_lossy().to_string();
+                        if is_protected_process(&actual_name) {
+                            let rejected = PendingApproval {
+                                id: format!("appr-{:x}-{}", now.timestamp_millis(), self.items.len() + 1),
+                                action_type: input.action_type,
+                                title: input.title,
+                                target: actual_name.clone(),
+                                reason: input.reason,
+                                risk: "high".to_string(),
+                                via_pc_manager: input.via_pc_manager,
+                                payload,
+                                status: "rejected".to_string(),
+                                result_message: Some(format!(
+                                    "PID {want_pid} merujuk ke proses sistem dilindungi '{actual_name}'."
+                                )),
+                                created_at: now.to_rfc3339(),
+                                expires_at: None,
+                                resolved_at: Some(now.to_rfc3339()),
+                            };
+                            self.items.insert(0, rejected.clone());
+                            self.items.truncate(20);
+                            self.emit_update(app);
+                            return rejected;
+                        }
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("boundProcessName".to_string(), json!(actual_name));
+                            obj.insert("boundStartTime".to_string(), json!(info.start_time()));
+                        }
+                    }
+                    None => {
+                        let rejected = PendingApproval {
+                            id: format!("appr-{:x}-{}", now.timestamp_millis(), self.items.len() + 1),
+                            action_type: input.action_type,
+                            title: input.title,
+                            target: input.target,
+                            reason: input.reason,
+                            risk: input.risk.unwrap_or_else(|| "high".to_string()),
+                            via_pc_manager: input.via_pc_manager,
+                            payload,
+                            status: "rejected".to_string(),
+                            result_message: Some(format!(
+                                "PID {want_pid} tidak ditemukan saat permintaan izin dibuat."
+                            )),
+                            created_at: now.to_rfc3339(),
+                            expires_at: None,
+                            resolved_at: Some(now.to_rfc3339()),
+                        };
+                        self.items.insert(0, rejected.clone());
+                        self.items.truncate(20);
+                        self.emit_update(app);
+                        return rejected;
+                    }
+                }
+            }
+        }
+
+        let expires_at = (now + chrono::Duration::seconds(APPROVAL_TTL_SECS)).to_rfc3339();
         let item = PendingApproval {
-            id: format!("appr-{:x}-{}", Utc::now().timestamp_millis(), self.items.len() + 1),
+            id: format!("appr-{:x}-{}", now.timestamp_millis(), self.items.len() + 1),
             action_type: input.action_type,
             title: input.title,
             target: input.target,
             reason: input.reason,
-            risk: input.risk.unwrap_or_else(|| "medium".to_string()),
+            risk: input.risk.unwrap_or_else(|| "high".to_string()),
             via_pc_manager: input.via_pc_manager,
-            payload: input.payload.unwrap_or_else(|| json!({})),
+            payload,
             status: "pending".to_string(),
             result_message: None,
-            created_at: Utc::now().to_rfc3339(),
+            created_at: now.to_rfc3339(),
+            expires_at: Some(expires_at),
             resolved_at: None,
         };
         self.items.insert(0, item.clone());
@@ -764,11 +1020,26 @@ impl ApprovalGate {
             .items
             .iter()
             .position(|i| i.id == id && i.status == "pending")?;
+
+        let now = Utc::now();
+        if is_approval_expired(self.items[idx].expires_at.as_deref(), now) {
+            let item = &mut self.items[idx];
+            item.status = "expired".to_string();
+            item.result_message = Some(
+                "Permintaan izin telah kedaluwarsa (>5 menit). Buat permintaan baru jika masih diperlukan.".to_string(),
+            );
+            item.resolved_at = Some(now.to_rfc3339());
+            let cloned = item.clone();
+            self.emit_update(app);
+            return Some(cloned);
+        }
+
         let action_type = self.items[idx].action_type.clone();
         let target = self.items[idx].target.clone();
+        let via_pc_manager = self.items[idx].via_pc_manager;
         let payload = self.items[idx].payload.clone();
 
-        let exec_res = execute_approved_action(&action_type, &target, &payload);
+        let exec_res = execute_approved_action(&action_type, &target, via_pc_manager, &payload);
         let item = &mut self.items[idx];
         match exec_res {
             Ok(msg) => {
@@ -780,65 +1051,114 @@ impl ApprovalGate {
                 item.result_message = Some(err);
             }
         }
-        item.resolved_at = Some(Utc::now().to_rfc3339());
+        item.resolved_at = Some(now.to_rfc3339());
         let cloned = item.clone();
         self.emit_update(app);
         Some(cloned)
     }
 }
 
-fn execute_approved_action(action_type: &str, target: &str, payload: &Value) -> Result<String, String> {
+fn execute_approved_action(
+    action_type: &str,
+    target: &str,
+    via_pc_manager: Option<bool>,
+    payload: &Value,
+) -> Result<String, String> {
     match action_type {
         "end_process" => {
-            if is_protected_process(target) {
-                return Err(format!("Proses sistem '{}' dilindungi dan tidak boleh dihentikan.", target));
+            let expected_name = payload["boundProcessName"]
+                .as_str()
+                .or_else(|| payload["processName"].as_str())
+                .unwrap_or(target);
+            if is_protected_process(expected_name) {
+                return Err(format!(
+                    "Proses sistem '{}' dilindungi dan tidak boleh dihentikan.",
+                    expected_name
+                ));
             }
             let pid_opt = payload["pid"].as_u64().map(|p| p as u32);
+            let bound_start = payload["boundStartTime"].as_u64();
+
             let mut sys = System::new();
             sys.refresh_processes(ProcessesToUpdate::All, true);
-            let mut killed = 0usize;
-            for (pid, proc_info) in sys.processes() {
-                let matches = if let Some(want_pid) = pid_opt {
-                    pid.as_u32() == want_pid
+
+            if let Some(want_pid) = pid_opt {
+                let live_identities: Vec<ProcessIdentity> = sys
+                    .processes()
+                    .iter()
+                    .map(|(p, info)| ProcessIdentity {
+                        pid: p.as_u32(),
+                        name: info.name().to_string_lossy().to_string(),
+                        start_time: info.start_time(),
+                    })
+                    .collect();
+                let verified = verify_bound_process_identity(
+                    &live_identities,
+                    want_pid,
+                    expected_name,
+                    bound_start,
+                )?;
+                let killed = sys
+                    .processes()
+                    .iter()
+                    .find(|(p, _)| p.as_u32() == verified.pid)
+                    .map(|(_, info)| info.kill())
+                    .unwrap_or(false);
+                if killed {
+                    Ok(format!(
+                        "Berhasil menghentikan proses '{}' (PID {}, terverifikasi).",
+                        verified.name, verified.pid
+                    ))
                 } else {
-                    proc_info.name().to_string_lossy().eq_ignore_ascii_case(target)
-                };
-                if matches && !is_protected_process(&proc_info.name().to_string_lossy()) {
-                    if proc_info.kill() {
-                        killed += 1;
+                    Err(format!(
+                        "Gagal menghentikan '{}' (PID {}) — membutuhkan izin lebih tinggi.",
+                        verified.name, verified.pid
+                    ))
+                }
+            } else {
+                let mut killed = 0usize;
+                let expected_stem = normalize_proc_stem(expected_name);
+                for (_, proc_info) in sys.processes() {
+                    let actual_name = proc_info.name().to_string_lossy().to_string();
+                    if normalize_proc_stem(&actual_name) == expected_stem
+                        && !is_protected_process(&actual_name)
+                    {
+                        if proc_info.kill() {
+                            killed += 1;
+                        }
                     }
                 }
-            }
-            if killed > 0 {
-                Ok(format!("Berhasil menghentikan {killed} proses '{target}'."))
-            } else {
-                Err(format!("Proses '{target}' tidak ditemukan atau membutuhkan izin lebih tinggi."))
+                if killed > 0 {
+                    Ok(format!("Berhasil menghentikan {killed} proses '{expected_name}'."))
+                } else {
+                    Err(format!(
+                        "Proses '{expected_name}' tidak ditemukan atau membutuhkan izin lebih tinggi."
+                    ))
+                }
             }
         }
         "clean_temp_files" => {
-            let temp_dir = std::env::temp_dir();
-            let mut freed_bytes = 0u64;
-            let mut removed_count = 0usize;
-            if let Ok(rd) = fs::read_dir(&temp_dir) {
-                for entry in rd.flatten() {
-                    let path = entry.path();
-                    let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                    let ok = if path.is_file() {
-                        fs::remove_file(&path).is_ok()
-                    } else if path.is_dir() {
-                        fs::remove_dir_all(&path).is_ok()
-                    } else {
-                        false
-                    };
-                    if ok {
-                        freed_bytes = freed_bytes.saturating_add(sz);
-                        removed_count += 1;
-                    }
-                }
+            let min_age_secs = payload["minAgeHours"]
+                .as_u64()
+                .map(|h| h.clamp(1, 24 * 30) * 3600)
+                .unwrap_or(DEFAULT_TEMP_MIN_AGE_SECS);
+            let dry_run = payload["dryRun"].as_bool().unwrap_or(false);
+            let stats = clean_temp_dir_safe(&std::env::temp_dir(), min_age_secs, dry_run);
+            if dry_run {
+                return Ok(format!(
+                    "[Dry-Run] Kandidat pembersihan %TEMP% (>24 jam): {} file (~{:.1} MB). Dilewati {} file baru & {} symlink.",
+                    stats.removed_files,
+                    stats.freed_mb(),
+                    stats.skipped_recent,
+                    stats.skipped_symlinks
+                ));
             }
-            let freed_mb = freed_bytes as f64 / (1024.0 * 1024.0);
             Ok(format!(
-                "Pembersihan %TEMP% selesai: {removed_count} item dihapus (~{freed_mb:.1} MB dibebaskan)."
+                "Pembersihan %TEMP% aman (>24 jam) selesai: {} file & {} folder kosong dihapus (~{:.1} MB dibebaskan; {} file baru dilewati).",
+                stats.removed_files,
+                stats.removed_dirs,
+                stats.freed_mb(),
+                stats.skipped_recent
             ))
         }
         "disable_startup_app" => {
@@ -860,12 +1180,17 @@ fn execute_approved_action(action_type: &str, target: &str, payload: &Value) -> 
             Err(format!("Startup '{name}' ({loc}) membutuhkan hak Administrator atau sudah tidak ada."))
         }
         "uninstall_app" => {
-            let uninst = payload["uninstallString"].as_str().unwrap_or("").trim();
-            if uninst.is_empty() {
-                return Err(format!("Perintah uninstall untuk '{target}' tidak tersedia."));
+            // Never execute raw registry UninstallString blindly; open official Windows / PC Manager UI
+            let use_pcm = via_pc_manager != Some(false);
+            if use_pcm && crate::hardware::open_pc_manager_native().is_ok() {
+                return Ok(format!(
+                    "Izin diberikan. Microsoft PC Manager dibuka — silakan uninstall '{target}' melalui Apps > App management."
+                ));
             }
-            asus_acpi::open_shell_target(uninst)?;
-            Ok(format!("Uninstaller resmi untuk '{target}' dibuka."))
+            asus_acpi::open_shell_target("ms-settings:appsfeatures")?;
+            Ok(format!(
+                "Izin diberikan. Pengaturan Windows Installed Apps dibuka untuk meng-uninstall '{target}' dengan aman."
+            ))
         }
         _ => Err(format!("Aksi '{action_type}' belum didukung.")),
     }
@@ -882,5 +1207,105 @@ mod tests {
         let snap = get_task_manager_snapshot();
         assert!(!snap.top_processes.is_empty());
         assert!(snap.system_drive_total_gb.unwrap_or(0.0) > 10.0);
+    }
+
+    #[test]
+    fn verify_pid_reverification_blocks_reuse_and_protected_processes() {
+        let mock_procs = vec![
+            ProcessIdentity {
+                pid: 4242,
+                name: "svchost.exe".to_string(),
+                start_time: 1000,
+            },
+            ProcessIdentity {
+                pid: 5555,
+                name: "notepad.exe".to_string(),
+                start_time: 2000,
+            },
+        ];
+
+        // PID 4242 was approved as notepad.exe, but now belongs to protected svchost.exe -> MUST REJECT
+        assert!(verify_bound_process_identity(&mock_procs, 4242, "notepad", Some(999)).is_err());
+
+        // PID 5555 name matches, but start_time changed (PID reused) -> MUST REJECT
+        assert!(verify_bound_process_identity(&mock_procs, 5555, "notepad", Some(1500)).is_err());
+
+        // Protected process target -> MUST REJECT immediately
+        assert!(verify_bound_process_identity(&mock_procs, 4242, "explorer", None).is_err());
+
+        // Exact match (PID + name + start_time, non-protected) -> ALLOW
+        let ok = verify_bound_process_identity(&mock_procs, 5555, "notepad", Some(2000))
+            .expect("exact match should succeed");
+        assert_eq!(ok.pid, 5555);
+    }
+
+    #[test]
+    fn verify_approval_expiration_and_protected_rejection() {
+        let mut gate = ApprovalGate::new();
+
+        // Protected process rejected immediately on request
+        let blocked = gate.request(
+            RequestApprovalInput {
+                action_type: "end_process".to_string(),
+                title: "Kill explorer".to_string(),
+                target: "explorer.exe".to_string(),
+                reason: "test".to_string(),
+                risk: Some("high".to_string()),
+                via_pc_manager: None,
+                payload: Some(json!({"processName": "explorer.exe"})),
+            },
+            None,
+        );
+        assert_eq!(blocked.status, "rejected");
+
+        // Expired approval rejected on approve()
+        let mut req = gate.request(
+            RequestApprovalInput {
+                action_type: "clean_temp_files".to_string(),
+                title: "Clean temp".to_string(),
+                target: "%TEMP%".to_string(),
+                reason: "test".to_string(),
+                risk: Some("high".to_string()),
+                via_pc_manager: None,
+                payload: Some(json!({"dryRun": true})),
+            },
+            None,
+        );
+        assert_eq!(req.status, "pending");
+        // Backdate expires_at in memory
+        gate.items[0].expires_at = Some((Utc::now() - chrono::Duration::seconds(10)).to_rfc3339());
+        let res = gate.approve(&req.id, None).expect("approval found");
+        assert_eq!(res.status, "expired");
+        req.status = res.status;
+        assert_eq!(req.status, "expired");
+    }
+
+    #[test]
+    fn verify_safe_temp_cleanup_respects_file_age_and_dry_run() {
+        let test_dir = std::env::temp_dir().join(format!(
+            "omni-safe-temp-test-{}",
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&test_dir);
+        let fresh_file = test_dir.join("fresh.tmp");
+        fs::write(&fresh_file, b"hello fresh").unwrap();
+
+        // With min_age = 3600s, fresh file MUST be skipped (not deleted)
+        let stats_keep = clean_temp_dir_safe(&test_dir, 3600, false);
+        assert_eq!(stats_keep.removed_files, 0);
+        assert_eq!(stats_keep.skipped_recent, 1);
+        assert!(fresh_file.exists());
+
+        // With min_age = 0s and dry_run = true, file counted as candidate but NOT deleted
+        let stats_dry = clean_temp_dir_safe(&test_dir, 0, true);
+        assert_eq!(stats_dry.removed_files, 1);
+        assert!(fresh_file.exists());
+
+        // With min_age = 0s and dry_run = false, file IS deleted
+        let stats_real = clean_temp_dir_safe(&test_dir, 0, false);
+        assert_eq!(stats_real.removed_files, 1);
+        assert!(!fresh_file.exists());
+
+        let _ = fs::remove_dir_all(&test_dir);
     }
 }

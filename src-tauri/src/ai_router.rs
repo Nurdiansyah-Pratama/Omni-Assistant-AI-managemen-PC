@@ -14,9 +14,11 @@ use tauri::Emitter;
 use crate::ai_settings::{
     self, ProviderConnectionStatus, ProviderTestResult, ResolvedAiSettings,
 };
-use crate::asus_acpi::{self, BatteryMode, FanMode};
+use crate::asus_acpi;
+use crate::asus_controls::MyAsusPatch;
 use crate::laptop_care::LaptopCareEngine;
 use crate::scheduler::{self, CreateScheduledTaskInput, TaskScheduler};
+use crate::security_core::{self, ActionDecision, ActionRisk, ActionSource, SecurityCore};
 use crate::settings::{self, OmniEngine, UserMemoryNote};
 use crate::startup_and_tasks;
 use crate::vision_capture;
@@ -26,6 +28,7 @@ pub struct AiRuntimeContext {
     pub engine: Arc<Mutex<OmniEngine>>,
     pub scheduler: Arc<Mutex<TaskScheduler>>,
     pub care: Arc<Mutex<LaptopCareEngine>>,
+    pub security: Arc<Mutex<SecurityCore>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -207,13 +210,52 @@ fn build_live_context(engine: &Arc<Mutex<OmniEngine>>) -> String {
             if st.awake_enabled { "ON" } else { "OFF" }
         ),
         format!(
-            "G-Helper: {} | AI Studio Camera: {}",
-            if st.ghelper.running { "Aktif (Sync 2 arah)" } else { "Siap" },
-            if st.ai_studio_camera.running { "Berjalan" } else { "Siap" }
+            "Mode Kontrol: {} | G-Helper Live IPC: {} | AI Studio Camera: {} (Efek: {})",
+            st.control_mode.to_uppercase(),
+            if st.ghelper_live_connected { "Tersambung 2-Arah Real-Time" } else if st.ghelper.running { "Aktif" } else { "Siap" },
+            if st.ai_studio_camera.running { "Berjalan" } else { "Siap" },
+            st.myasus.ai_camera_mode
+        ),
+        format!(
+            "MyASUS/OLED: Touchpad={}, FnLock={}, Tru2Life={}, TargetMode={}, PixelRefresh={}, TaskbarHide={}, TaskbarTrans={}, Dimming={}%, Visual={}, Gamut={}, KbdSleep={} ({} mnt)",
+            if st.myasus.touchpad_enabled { "Unlock" } else { "Lock" },
+            if st.myasus.fn_lock { "Locked" } else { "Normal" },
+            if st.myasus.tru2life_enabled { "ON" } else { "OFF" },
+            if st.myasus.target_mode_enabled { "ON" } else { "OFF" },
+            if st.myasus.oled_pixel_refresh { "ON" } else { "OFF" },
+            if st.myasus.oled_taskbar_autohide { "ON" } else { "OFF" },
+            if st.myasus.oled_taskbar_transparency { "ON" } else { "OFF" },
+            st.myasus.oled_flicker_free_dimming,
+            st.myasus.visual_mode,
+            st.myasus.color_gamut,
+            st.myasus.kbd_backlight_sleep_mode,
+            st.myasus.kbd_backlight_timeout_minutes
         ),
     ];
     if let Some(t) = st.temperature_celsius {
-        lines.push(format!("Suhu CPU EC: {t:.0} C"));
+        lines.push(format!(
+            "Suhu CPU EC: {t:.0} C (Tren: {}, Throttling: {})",
+            st.hardware_intel.thermal_trend.trend,
+            if st.hardware_intel.throttling.suspected { "TERINDIKASI" } else { "Normal" }
+        ));
+    }
+    if let Some(mhz) = st.hardware_intel.throttling.cpu_clock_mhz {
+        lines.push(format!("CPU Clock: {mhz} MHz | Workload: {}", st.workload_summary));
+    }
+    if let Some(ref gpu_name) = st.hardware_intel.gpu.name {
+        let mem_note = if st.hardware_intel.gpu.is_integrated {
+            format!(
+                "iGPU Dedicated {} MB + Shared {} MB",
+                st.hardware_intel.gpu.dedicated_vram_mb.unwrap_or(0),
+                st.hardware_intel.gpu.shared_memory_total_mb.unwrap_or(0)
+            )
+        } else {
+            format!(
+                "Dedicated VRAM {} MB",
+                st.hardware_intel.gpu.dedicated_vram_mb.unwrap_or(0)
+            )
+        };
+        lines.push(format!("GPU: {gpu_name} ({mem_note})"));
     }
     if !st.top_memory_processes.is_empty() {
         let top: Vec<String> = st
@@ -244,23 +286,40 @@ fn build_system_prompt(
         ""
     } else if provider == "ollama" {
         "Untuk aksi/status PC, balas HANYA 1 baris: <omni_tool>{\"name\":\"NAMA\",\"args\":{}}</omni_tool>\n\
-         Tools: get_system_status({}), free_memory_safe({}), set_fan_mode({\"mode\":\"standard\"|\"performance\"}), \
+         Tools: get_system_status({}), boost_pc({}), free_memory_safe({}), open_pc_manager({}), set_control_mode({\"mode\":\"auto\"|\"manual\"}), \
+         set_fan_mode({\"mode\":\"whisper\"|\"standard\"|\"performance\"}), \
          set_battery_mode({\"mode\":\"full\"|\"balanced\"|\"lifespan\"}), set_display_refresh_rate({\"hz\":60|120}), \
+         set_myasus_control({\"fnLock\":bool,\"touchpadEnabled\":bool,\"tru2lifeEnabled\":bool,\"targetModeEnabled\":bool,\"oledPixelRefresh\":bool,\"oledTaskbarAutohide\":bool,\"oledTaskbarTransparency\":bool,\"oledFlickerFreeDimming\":0..100,\"visualMode\":\"default\"|\"vivid\"|\"manual\"|\"eyecare\"|\"ereading\",\"colorGamut\":\"native\"|\"srgb\"|\"dcip3\"|\"displayp3\",\"kbdBacklightSleepMode\":\"never\"|\"ac_and_battery\"|\"battery_only\",\"kbdBacklightTimeoutMinutes\":5,\"aiCameraMode\":\"off\"|\"lighting\"|\"blur\"|\"motion_tracking\",\"micMuted\":bool,\"speakerMuted\":bool}), \
          set_awake_mode({\"enabled\":true|false}), sync_ghelper({}), open_ghelper({}), open_ai_studio_camera({}), \
-         restore_auto_control({\"target\":\"all\"}), read_clipboard({}), save_memory_note({\"note\":\"...\"})."
+         open_custom_tool({\"tool\":\"concat\"|\"figcraft\"|\"live_wallpaper\"|\"yogurt\"|\"yazi\"|\"bottom\"|\"rclone\"|\"crystaldiskinfo\"|\"system_informer\",\"filePath\":\"opsional (atau pause|mute|stop|daemon utk live_wallpaper)\"}), \
+         concat_list_tools({}), concat_call({\"tool\":\"NAMA\",\"arguments\":{}}), \
+         figcraft_list_tools({}), figcraft_call({\"tool\":\"NAMA\",\"arguments\":{}}), \
+         run_rclone({\"args\":[\"listremotes\"]}), \
+         open_myasus({}), restore_auto_control({\"target\":\"all\"}), read_clipboard({}), save_memory_note({\"note\":\"...\"})."
     } else {
-        "Kamu memiliki akses ke tool native Rust Omni Assistant. Jika perlu membaca status PC atau mengubah pengaturan hardware, balas HANYA dengan satu blok:\n\
+        "Kamu memiliki akses ke tool native Rust Omni Assistant yang tersinkron 2-arah real-time ke G-Helper Omni Edition, Microsoft PC Manager, serta **MCP Operator langsung** ke **Concat** (video editor pengganti CapCut) & **FigCraft** (desain UI pengganti Figma). Kamu bisa menjalankan hingga 8 langkah berantai! Untuk memanggil tool, balas HANYA dengan satu blok:\n\
          <omni_tool>{\"name\":\"NAMA_TOOL\",\"args\":{}}</omni_tool>\n\
          Tool tersedia:\n\
          - get_system_status: {}\n\
+         - boost_pc: {} (PC Boost ala Microsoft PC Manager: bersihkan RAM working set + file %TEMP% aman, sinkron live ke G-Helper)\n\
+         - open_pc_manager: {}\n\
+         - open_custom_tool: {\"tool\":\"concat\"|\"figcraft\"|\"live_wallpaper\"|\"yogurt\"|\"yazi\"|\"bottom\"|\"rclone\"|\"crystaldiskinfo\"|\"system_informer\",\"filePath\":\"opsional (atau pause|mute|reload|stop|daemon untuk live_wallpaper)\"}\n\
+         - concat_list_tools: {} (lihat daftar 50 tool MCP video editing Concat sebelum mengedit)\n\
+         - concat_call: {\"tool\":\"project_create|project_list|media_import|clip_add|title_add|captions_add|clip_trim|project_save|export_start|...\",\"arguments\":{}} (operasikan Concat video editor langsung via MCP!)\n\
+         - figcraft_list_tools: {} (lihat daftar 27 tool MCP desain UI FigCraft & folder kerja agent sebelum mendesain)\n\
+         - figcraft_call: {\"tool\":\"create_node|set_properties|batch|mermaid_to_board|inspect_document|save_file|export|...\",\"arguments\":{}} (operasikan FigCraft UI design langsung via MCP!)\n\
+         - run_rclone: {\"args\":[\"version\"|\"listremotes\"|\"lsd\"|...]} (jalankan perintah CLI rclone langsung)\n\
          - free_memory_safe: {}\n\
-         - set_fan_mode: {\"mode\":\"standard\"|\"performance\",\"durationMinutes\":60}\n\
+         - set_control_mode: {\"mode\":\"auto\"|\"manual\"}\n\
+         - set_fan_mode: {\"mode\":\"whisper\"|\"standard\"|\"performance\",\"durationMinutes\":60}\n\
          - set_battery_mode: {\"mode\":\"full\"|\"balanced\"|\"lifespan\",\"durationMinutes\":90}\n\
          - set_display_refresh_rate: {\"hz\":60|120,\"durationMinutes\":60}\n\
+         - set_myasus_control: {\"fnLock\":bool,\"touchpadEnabled\":bool,\"tru2lifeEnabled\":bool,\"targetModeEnabled\":bool,\"oledPixelRefresh\":bool,\"oledTaskbarAutohide\":bool,\"oledTaskbarTransparency\":bool,\"oledFlickerFreeDimming\":0..100,\"visualMode\":\"default\"|\"vivid\"|\"manual\"|\"eyecare\"|\"ereading\",\"colorGamut\":\"native\"|\"srgb\"|\"dcip3\"|\"displayp3\",\"kbdBacklightSleepMode\":\"never\"|\"ac_and_battery\"|\"battery_only\",\"kbdBacklightTimeoutMinutes\":5,\"aiCameraMode\":\"off\"|\"lighting\"|\"blur\"|\"motion_tracking\",\"micMuted\":bool,\"speakerMuted\":bool}\n\
          - set_awake_mode: {\"enabled\":true|false}\n\
          - restore_auto_control: {\"target\":\"all\"|\"fan\"|\"battery\"}\n\
          - sync_ghelper: {}\n\
          - open_ghelper: {}\n\
+         - open_myasus: {}\n\
          - open_ai_studio_camera: {}\n\
          - open_task_manager: {}\n\
          - read_clipboard: {}\n\
@@ -296,14 +355,72 @@ fn build_system_prompt(
 fn should_attach_tools_for_ollama(user_text: &str) -> bool {
     let low = user_text.to_ascii_lowercase();
     let keywords = [
-        "cek", "status", "suhu", "ram", "cpu", "kipas", "fan", "baterai", "batre",
-        "layar", "hz", "refresh", "awake", "sleep", "ghelper", "g-helper", "kamera",
-        "camera", "clipboard", "catat", "ingat", "otomatis", "ubah", "ganti", "buka",
+        "cek", "status", "suhu", "ram", "cpu", "kipas", "fan", "whisper", "silent", "turbo",
+        "baterai", "batre", "layar", "hz", "refresh", "awake", "sleep", "ghelper", "g-helper",
+        "kamera", "camera", "clipboard", "catat", "ingat", "otomatis", "manual", "ubah", "ganti",
+        "buka", "touchpad", "fn", "oled", "taskbar", "tru2life", "target mode", "backlight",
+        "dimming", "gamut", "visual", "pixel", "myasus", "nyala", "mati", "kunci", "aktif",
+        "boost", "pc manager", "pcmanager", "mute", "mic", "speaker", "suara",
+        "yogurt", "yazi", "file manager", "bottom", "btm", "rclone", "crystaldisk", "smart ssd", "system informer",
+        "concat", "capcut", "video", "edit video", "figcraft", "figma", "desain", "design", "ui",
+        "wallpaper", "live wallpaper",
     ];
     keywords.iter().any(|k| low.contains(k))
 }
 
 fn execute_local_tool(
+    ctx: &AiRuntimeContext,
+    name: &str,
+    args: &Value,
+    settings: &ResolvedAiSettings,
+) -> (ExecutedToolAction, String) {
+    // Unified Security Core gate for EVERY tool invoked from AI Chat / Direct Commands
+    let cooldown_secs = match name {
+        "boost_pc" | "free_memory_safe" => 20,
+        _ => 0,
+    };
+    let decision = if let Ok(mut sec) = ctx.security.lock() {
+        sec.authorize(name, ActionSource::Chat, cooldown_secs, false)
+    } else {
+        ActionDecision::Deny("Security Core lock error.".to_string())
+    };
+
+    match decision {
+        ActionDecision::Deny(reason) => {
+            return (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: reason.clone(),
+                    ok: false,
+                },
+                reason,
+            );
+        }
+        ActionDecision::DryRun(msg) => {
+            return (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: msg.clone(),
+                    ok: true,
+                },
+                msg,
+            );
+        }
+        ActionDecision::Allow => {}
+    }
+
+    let (action_out, model_out) = execute_local_tool_inner(ctx, name, args, settings);
+
+    if security_core::classify_action_risk(name) != ActionRisk::ReadOnly {
+        if let Ok(mut sec) = ctx.security.lock() {
+            sec.record_outcome(name, ActionSource::Chat, action_out.ok, &action_out.summary);
+        }
+    }
+
+    (action_out, model_out)
+}
+
+fn execute_local_tool_inner(
     ctx: &AiRuntimeContext,
     name: &str,
     args: &Value,
@@ -321,6 +438,172 @@ fn execute_local_tool(
                 },
                 summary,
             )
+        }
+        "boost_pc" => {
+            if let Ok(mut eng) = engine.lock() {
+                let res = eng.run_pc_boost("chat");
+                (
+                    ExecutedToolAction {
+                        tool: name.to_string(),
+                        summary: res.message.clone(),
+                        ok: true,
+                    },
+                    res.message,
+                )
+            } else {
+                (
+                    ExecutedToolAction {
+                        tool: name.to_string(),
+                        summary: "State lock error".to_string(),
+                        ok: false,
+                    },
+                    "Gagal menjalankan PC Boost.".to_string(),
+                )
+            }
+        }
+        "open_pc_manager" => match crate::hardware::open_pc_manager_native() {
+            Ok(msg) => (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: msg.clone(),
+                    ok: true,
+                },
+                msg,
+            ),
+            Err(e) => (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: e.clone(),
+                    ok: false,
+                },
+                e,
+            ),
+        },
+        "open_custom_tool" => {
+            let tool_id = args["tool"].as_str().unwrap_or("").trim();
+            let file_path = args["filePath"].as_str().or_else(|| args["path"].as_str());
+            match crate::hardware::open_custom_tool_with_path(tool_id, file_path) {
+                Ok(msg) => (
+                    ExecutedToolAction {
+                        tool: name.to_string(),
+                        summary: msg.clone(),
+                        ok: true,
+                    },
+                    msg,
+                ),
+                Err(e) => (
+                    ExecutedToolAction {
+                        tool: name.to_string(),
+                        summary: e.clone(),
+                        ok: false,
+                    },
+                    e,
+                ),
+            }
+        }
+        "concat_list_tools" => match crate::mcp_bridge::list_mcp_tools("concat") {
+            Ok(out) => (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: "Daftar tool MCP Concat dibaca".to_string(),
+                    ok: true,
+                },
+                out,
+            ),
+            Err(e) => (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: e.clone(),
+                    ok: false,
+                },
+                e,
+            ),
+        },
+        "concat_call" => {
+            let sub_tool = args["tool"].as_str().unwrap_or("").trim();
+            let sub_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match crate::mcp_bridge::call_mcp_tool("concat", sub_tool, sub_args) {
+                Ok(out) => (
+                    ExecutedToolAction {
+                        tool: format!("concat:{sub_tool}"),
+                        summary: format!("Concat MCP `{sub_tool}` berhasil"),
+                        ok: true,
+                    },
+                    out,
+                ),
+                Err(e) => (
+                    ExecutedToolAction {
+                        tool: format!("concat:{sub_tool}"),
+                        summary: e.clone(),
+                        ok: false,
+                    },
+                    e,
+                ),
+            }
+        }
+        "figcraft_list_tools" => match crate::mcp_bridge::list_mcp_tools("figcraft") {
+            Ok(out) => (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: "Daftar tool MCP FigCraft dibaca".to_string(),
+                    ok: true,
+                },
+                out,
+            ),
+            Err(e) => (
+                ExecutedToolAction {
+                    tool: name.to_string(),
+                    summary: e.clone(),
+                    ok: false,
+                },
+                e,
+            ),
+        },
+        "figcraft_call" => {
+            let sub_tool = args["tool"].as_str().unwrap_or("").trim();
+            let sub_args = args.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            match crate::mcp_bridge::call_mcp_tool("figcraft", sub_tool, sub_args) {
+                Ok(out) => (
+                    ExecutedToolAction {
+                        tool: format!("figcraft:{sub_tool}"),
+                        summary: format!("FigCraft MCP `{sub_tool}` berhasil"),
+                        ok: true,
+                    },
+                    out,
+                ),
+                Err(e) => (
+                    ExecutedToolAction {
+                        tool: format!("figcraft:{sub_tool}"),
+                        summary: e.clone(),
+                        ok: false,
+                    },
+                    e,
+                ),
+            }
+        }
+        "run_rclone" => {
+            let cli_args: Vec<String> = args["args"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            match crate::mcp_bridge::run_rclone_cli(&cli_args) {
+                Ok(out) => (
+                    ExecutedToolAction {
+                        tool: name.to_string(),
+                        summary: format!("rclone {} selesai", cli_args.join(" ")),
+                        ok: true,
+                    },
+                    out,
+                ),
+                Err(e) => (
+                    ExecutedToolAction {
+                        tool: name.to_string(),
+                        summary: e.clone(),
+                        ok: false,
+                    },
+                    e,
+                ),
+            }
         }
         "free_memory_safe" => {
             if let Ok(mut eng) = engine.lock() {
@@ -344,12 +627,81 @@ fn execute_local_tool(
                 )
             }
         }
-        "set_fan_mode" => {
-            let mode = match args["mode"].as_str().unwrap_or("standard").to_ascii_lowercase().as_str() {
-                "performance" => FanMode::Performance,
-                _ => FanMode::Standard,
+        "set_control_mode" => {
+            let raw_mode = args["mode"].as_str().unwrap_or("");
+            let mode = match security_core::validate_control_mode(raw_mode) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
             };
-            let mins = args["durationMinutes"].as_u64().unwrap_or(60) as u32;
+            if let Ok(mut eng) = engine.lock() {
+                let msg = eng.set_control_mode(mode, "chat");
+                (
+                    ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true },
+                    msg,
+                )
+            } else {
+                (
+                    ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false },
+                    "Gagal mengubah mode kontrol.".to_string(),
+                )
+            }
+        }
+        "set_myasus_control" => {
+            match serde_json::from_value::<MyAsusPatch>(args.clone()) {
+                Ok(patch) => {
+                    if let Ok(mut eng) = engine.lock() {
+                        let msg = eng.update_myasus_controls(patch, "chat");
+                        (
+                            ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true },
+                            msg,
+                        )
+                    } else {
+                        (
+                            ExecutedToolAction { tool: name.to_string(), summary: "Lock error".to_string(), ok: false },
+                            "Gagal mengunci state.".to_string(),
+                        )
+                    }
+                }
+                Err(e) => (
+                    ExecutedToolAction { tool: name.to_string(), summary: format!("Argumen tidak valid: {e}"), ok: false },
+                    format!("Argumen pengaturan ASUS tidak valid: {e}"),
+                ),
+            }
+        }
+        "open_myasus" => {
+            let res = asus_acpi::open_shell_target(
+                r"shell:AppsFolder\B9ECED6F.ASUSPCAssistant_qmba6cd70vzyy!App",
+            )
+            .map(|_| "MyASUS dibuka.".to_string());
+            match res {
+                Ok(msg) => (ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true }, msg),
+                Err(e) => (ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false }, e),
+            }
+        }
+        "set_fan_mode" => {
+            let mode = match security_core::validate_fan_mode(args["mode"].as_str().unwrap_or("")) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
+            };
+            let mins = match security_core::validate_duration_minutes(args["durationMinutes"].as_u64(), 60) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
+            };
             match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
                 eng.set_fan_mode(mode, true, mins, "chat")?;
                 Ok(eng.last_action.clone())
@@ -365,12 +717,24 @@ fn execute_local_tool(
             }
         }
         "set_battery_mode" => {
-            let mode = match args["mode"].as_str().unwrap_or("balanced").to_ascii_lowercase().as_str() {
-                "lifespan" => BatteryMode::Lifespan,
-                "full" => BatteryMode::Full,
-                _ => BatteryMode::Balanced,
+            let mode = match security_core::validate_battery_mode(args["mode"].as_str().unwrap_or("")) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
             };
-            let mins = args["durationMinutes"].as_u64().unwrap_or(90) as u32;
+            let mins = match security_core::validate_duration_minutes(args["durationMinutes"].as_u64(), 90) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
+            };
             match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
                 eng.set_battery_mode(mode, true, mins, "chat")?;
                 Ok(eng.last_action.clone())
@@ -386,8 +750,24 @@ fn execute_local_tool(
             }
         }
         "set_display_refresh_rate" => {
-            let hz = args["hz"].as_u64().unwrap_or(120) as u32;
-            let mins = args["durationMinutes"].as_u64().unwrap_or(60) as u32;
+            let hz = match security_core::validate_refresh_rate(args["hz"].as_u64()) {
+                Ok(h) => h,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
+            };
+            let mins = match security_core::validate_duration_minutes(args["durationMinutes"].as_u64(), 60) {
+                Ok(m) => m,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
+            };
             match engine.lock().map_err(|_| "Lock error".to_string()).and_then(|mut eng| {
                 let res = eng.set_display_refresh(hz, true, mins)?;
                 Ok(res.message)
@@ -607,7 +987,15 @@ fn execute_local_tool(
             }
         }
         "record_maintenance_done" => {
-            let item_id = args["itemId"].as_str().unwrap_or("fan_cleaning");
+            let item_id = match security_core::validate_maintenance_id(args["itemId"].as_str().unwrap_or("")) {
+                Ok(id) => id,
+                Err(e) => {
+                    return (
+                        ExecutedToolAction { tool: name.to_string(), summary: e.clone(), ok: false },
+                        e,
+                    );
+                }
+            };
             let note = args["note"].as_str().map(str::to_string);
             if let Ok(mut care) = ctx.care.lock() {
                 care.mark_maintenance_done(item_id, note);
@@ -703,6 +1091,14 @@ fn try_direct_local_command(
             Vec::new(),
         ));
     }
+    if low == "/boost" {
+        let (act, out) = execute_local_tool(ctx, "boost_pc", &json!({}), settings);
+        return Some((format!("**PC Boost Selesai (Sinkron G-Helper & PC Manager)**\n{out}"), vec![act]));
+    }
+    if low == "/pcmanager" {
+        let (act, out) = execute_local_tool(ctx, "open_pc_manager", &json!({}), settings);
+        return Some((out, vec![act]));
+    }
     if low == "/ram" {
         let (act, out) = execute_local_tool(ctx, "free_memory_safe", &json!({}), settings);
         return Some((format!("**Pembersihan RAM Selesai**\n{out}"), vec![act]));
@@ -735,9 +1131,204 @@ fn try_direct_local_command(
         }
     }
 
-    if (low.contains("balik") || low.contains("kembali")) && (low.contains("otomatis") || low.contains("auto")) {
-        let (act, out) = execute_local_tool(ctx, "restore_auto_control", &json!({"target":"all"}), settings);
+    // Global Auto / Manual mode commands
+    if (low.contains("mode manual") || low.contains("pindah manual") || low.contains("ke manual") || low.contains("jadikan manual"))
+        && !low.contains("visual")
+    {
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"mode":"manual"}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if low.contains("mode otomatis") || low.contains("mode auto") || low.contains("pindah otomatis")
+        || ((low.contains("balik") || low.contains("kembali")) && (low.contains("otomatis") || low.contains("auto")))
+    {
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"mode":"auto"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    // Direct 3-mode Fan commands (Whisper/Silent, Standard/Balanced, Performance/Turbo)
+    if (low.contains("kipas") || low.contains("fan"))
+        && (low.contains("whisper") || low.contains("silent") || low.contains("senyap") || low.contains("pelan"))
+    {
+        let (act, out) = execute_local_tool(ctx, "set_fan_mode", &json!({"mode":"whisper"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if (low.contains("kipas") || low.contains("fan"))
+        && (low.contains("performance") || low.contains("turbo") || low.contains("kencang") || low.contains("maksimal"))
+    {
+        let (act, out) = execute_local_tool(ctx, "set_fan_mode", &json!({"mode":"performance"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if (low.contains("kipas") || low.contains("fan"))
+        && (low.contains("standard") || low.contains("standar") || low.contains("balanced") || low.contains("normal"))
+    {
+        let (act, out) = execute_local_tool(ctx, "set_fan_mode", &json!({"mode":"standard"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    // Touchpad Lock / Unlock
+    if low.contains("touchpad") {
+        let disable = low.contains("kunci") || low.contains("lock") || low.contains("mati") || low.contains("nonaktif") || low.contains("off");
+        let enable = low.contains("buka") || low.contains("unlock") || low.contains("nyala") || low.contains("aktif") || low.contains("on");
+        if disable && !low.contains("unlock") {
+            let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"touchpadEnabled": false}), settings);
+            return Some((format!("Siap! {out}"), vec![act]));
+        } else if enable {
+            let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"touchpadEnabled": true}), settings);
+            return Some((format!("Siap! {out}"), vec![act]));
+        }
+    }
+
+    // Fn-Lock
+    if low.contains("fn lock") || low.contains("fn-lock") || low.contains("fnlock") || low.contains("tombol fn") || low.contains("function key") {
+        let unlock = low.contains("normal") || low.contains("mati") || low.contains("off") || low.contains("nonaktif") || low.contains("buka");
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"fnLock": !unlock}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    // Tru2Life
+    if low.contains("tru2life") || low.contains("true2life") {
+        let off = low.contains("mati") || low.contains("off") || low.contains("nonaktif");
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"tru2lifeEnabled": !off}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    // Target Mode
+    if low.contains("target mode") || low.contains("targetmode") {
+        let off = low.contains("mati") || low.contains("off") || low.contains("nonaktif");
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"targetModeEnabled": !off}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    // OLED Care: Pixel Refresh / Taskbar Autohide / Taskbar Transparency
+    if low.contains("pixel refresh") {
+        let off = low.contains("mati") || low.contains("off") || low.contains("nonaktif");
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"oledPixelRefresh": !off}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if low.contains("taskbar") && (low.contains("sembunyi") || low.contains("hide") || low.contains("tampil") || low.contains("muncul")) {
+        let show = low.contains("tampil") || low.contains("muncul") || low.contains("jangan") || low.contains("off") || low.contains("mati");
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"oledTaskbarAutohide": !show}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if low.contains("taskbar") && (low.contains("transparan") || low.contains("transparency")) {
+        let off = low.contains("mati") || low.contains("off") || low.contains("nonaktif");
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"oledTaskbarTransparency": !off}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    // AI Studio Camera effects
+    if (low.contains("kamera") || low.contains("camera") || low.contains("aisense") || low.contains("ai studio"))
+        && (low.contains("blur") || low.contains("lighting") || low.contains("cahaya") || low.contains("tracking") || low.contains("motion"))
+    {
+        let mode = if low.contains("blur") {
+            "blur"
+        } else if low.contains("lighting") || low.contains("cahaya") {
+            "lighting"
+        } else {
+            "motion_tracking"
+        };
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"aiCameraMode": mode}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
+    let is_complex_creative_task = low.contains("buat")
+        || low.contains("edit")
+        || low.contains("potong")
+        || low.contains("trim")
+        || low.contains("export")
+        || low.contains("desain")
+        || low.contains("design")
+        || low.contains("judul")
+        || low.contains("caption")
+        || low.contains("frame")
+        || low.contains("proyek")
+        || low.contains("project")
+        || low.contains("simpan");
+
+    if !is_complex_creative_task
+        && (low.contains("buka") || low.contains("open") || low.contains("jalankan"))
+        && (low.contains("concat") || low.contains("capcut"))
+    {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "concat"}), settings);
+        return Some((out, vec![act]));
+    }
+    if !is_complex_creative_task
+        && (low.contains("buka") || low.contains("open") || low.contains("jalankan"))
+        && low.contains("figcraft")
+    {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "figcraft"}), settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open")) && (low.contains("pc manager") || low.contains("pcmanager")) {
+        let (act, out) = execute_local_tool(ctx, "open_pc_manager", &json!({}), settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open") || low.contains("jalankan")) && low.contains("yogurt") {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "yogurt"}), settings);
+        return Some((out, vec![act]));
+    }
+    if low.contains("live wallpaper") || low.contains("livewallpaper") || (low.contains("wallpaper") && (low.contains("buka") || low.contains("open") || low.contains("pause") || low.contains("resume") || low.contains("mute") || low.contains("stop") || low.contains("matikan"))) {
+        let sub = if low.contains("matikan") || low.contains("stop") || low.contains("tutup") || low.contains("quit") {
+            Some("stop")
+        } else if low.contains("pause") || low.contains("jeda") || low.contains("resume") || low.contains("lanjut") {
+            Some("pause")
+        } else if low.contains("mute") || low.contains("unmute") || low.contains("bisu") {
+            Some("mute")
+        } else if low.contains("reload") {
+            Some("reload")
+        } else if low.contains("daemon") {
+            Some("daemon")
+        } else {
+            None
+        };
+        let args = match sub {
+            Some(s) => json!({"tool": "live_wallpaper", "filePath": s}),
+            None => json!({"tool": "live_wallpaper"}),
+        };
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &args, settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open") || low.contains("jalankan")) && (low.contains("system informer") || low.contains("sysinformer")) {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "system_informer"}), settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open") || low.contains("cek")) && (low.contains("crystaldisk") || low.contains("diskinfo") || low.contains("smart ssd")) {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "crystaldiskinfo"}), settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open") || low.contains("jalankan")) && low.contains("yazi") && !low.contains("folder") && !low.contains(":\\") {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "yazi"}), settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open") || low.contains("jalankan")) && (low.contains("bottom") || low.contains(" btm") || low == "btm") {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "bottom"}), settings);
+        return Some((out, vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open") || low.contains("jalankan")) && low.contains("rclone") {
+        let (act, out) = execute_local_tool(ctx, "open_custom_tool", &json!({"tool": "rclone"}), settings);
+        return Some((out, vec![act]));
+    }
+    if low.contains("boost pc") || low.contains("pc boost") || low.contains("boost laptop") || low.contains("boost ram") || low == "boost" {
+        let (act, out) = execute_local_tool(ctx, "boost_pc", &json!({}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if (low.contains("mute") || low.contains("matikan") || low.contains("bisukan") || low.contains("unmute") || low.contains("nyalakan") || low.contains("aktifkan"))
+        && (low.contains("mic") || low.contains("mikrofon"))
+    {
+        let mute = !(low.contains("unmute") || low.contains("nyalakan") || low.contains("aktifkan") || low.contains("buka"));
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"micMuted": mute}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if (low.contains("mute") || low.contains("matikan") || low.contains("bisukan") || low.contains("unmute") || low.contains("nyalakan") || low.contains("aktifkan"))
+        && (low.contains("speaker") || low.contains("suara"))
+    {
+        let mute = !(low.contains("unmute") || low.contains("nyalakan") || low.contains("aktifkan") || low.contains("buka"));
+        let (act, out) = execute_local_tool(ctx, "set_myasus_control", &json!({"speakerMuted": mute}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if (low.contains("buka") || low.contains("open")) && low.contains("myasus") {
+        let (act, out) = execute_local_tool(ctx, "open_myasus", &json!({}), settings);
+        return Some((out, vec![act]));
     }
     if low.contains("ringankan ram") || low.contains("bersihkan ram") || low.contains("bersihin ram") {
         let (act, out) = execute_local_tool(ctx, "free_memory_safe", &json!({}), settings);
@@ -1402,9 +1993,9 @@ pub fn handle_ai_chat(
 
         match call_single_provider(provider, &resolved, &sys_prompt, &convo, None, stream_arg) {
             Ok((mut reply_text, used_model)) => {
-                // Up to 2 agentic tool turns if model emits <omni_tool>
+                // Up to 8 chained agentic tool turns so Omni can operate Concat/FigCraft/rclone multi-step!
                 if enable_tools {
-                    for _step in 0..2 {
+                    for _step in 0..8 {
                         let Some((tool_name, tool_args)) = extract_tool_call(&reply_text) else {
                             break;
                         };
@@ -1437,7 +2028,9 @@ pub fn handle_ai_chat(
                         });
                         convo.push(ChatMessageIn {
                             role: "user".to_string(),
-                            content: format!("Hasil tool {tool_name}:\n{tool_out}\n\nRingkas hasil ini secara jelas untuk user dalam Bahasa Indonesia."),
+                            content: format!(
+                                "Hasil tool {tool_name}:\n{tool_out}\n\nJika permintaan user masih memerlukan langkah lanjutan (misalnya memanggil tool Concat/FigCraft/rclone berikutnya, menyimpan/export, atau membuka aplikasinya), balas HANYA dengan satu blok <omni_tool> berikutnya. Jika semua langkah sudah selesai, ringkas hasilnya secara jelas untuk user dalam Bahasa Indonesia."
+                            ),
                         });
 
                         match call_single_provider(provider, &resolved, &sys_prompt, &convo, None, None) {

@@ -3,10 +3,15 @@
 mod ai_router;
 mod ai_settings;
 mod asus_acpi;
+mod asus_controls;
 mod hardware;
+mod hardware_intel;
 mod hotkeys;
+mod ipc_bridge;
 mod laptop_care;
+mod mcp_bridge;
 mod scheduler;
+mod security_core;
 mod settings;
 mod startup_and_tasks;
 mod vision_capture;
@@ -26,9 +31,14 @@ use ai_settings::{
     OllamaLocalStatus, ProviderTestResult, PublicVisionSettings, VisionSettingsInput,
 };
 use asus_acpi::{BatteryMode, FanMode};
+use asus_controls::MyAsusPatch;
 use hardware::{DisplayRefreshChangeResult, MemoryCleanupResult};
 use laptop_care::{LaptopCareEngine, LaptopHealthReport};
 use scheduler::{CreateScheduledTaskInput, DeleteTaskResult, ScheduledTask, TaskScheduler};
+use security_core::{
+    ActionAuditEntry, ActionDecision, ActionSource, SafetySettings, SafetySettingsPatch,
+    SecurityCore,
+};
 use settings::{AutomationSettings, OmniEngine, SystemStatus, UserMemoryNote};
 use startup_and_tasks::{
     ApprovalGate, InstalledAppEntry, PendingApproval, RequestApprovalInput, StartupAppStatus,
@@ -46,6 +56,7 @@ struct AppState {
     scheduler: Arc<Mutex<TaskScheduler>>,
     care: Arc<Mutex<LaptopCareEngine>>,
     approvals: Arc<Mutex<ApprovalGate>>,
+    security: Arc<Mutex<SecurityCore>>,
     expanded: Mutex<bool>,
     always_on_top: Mutex<bool>,
     chat_abort: Arc<AtomicBool>,
@@ -163,23 +174,126 @@ fn free_up_memory(state: State<'_, AppState>) -> Result<MemoryCleanupResult, Str
 
 #[tauri::command]
 fn set_fan_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
-    let parsed = match mode.to_ascii_lowercase().as_str() {
-        "performance" => FanMode::Performance,
-        _ => FanMode::Standard,
-    };
+    let parsed = security_core::validate_fan_mode(&mode)?;
+    if let Ok(mut sec) = state.security.lock() {
+        if let ActionDecision::Deny(reason) = sec.authorize("set_fan_mode", ActionSource::UserPanel, 0, false) {
+            return Err(reason);
+        }
+    }
     let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
-    eng.set_fan_mode(parsed, true, 60, "panel")
+    let res = eng.set_fan_mode(parsed, true, 60, "panel");
+    if let Ok(mut sec) = state.security.lock() {
+        sec.record_outcome(
+            "set_fan_mode",
+            ActionSource::UserPanel,
+            res.is_ok(),
+            match &res {
+                Ok(()) => eng.last_action.clone(),
+                Err(e) => e.clone(),
+            },
+        );
+    }
+    res
+}
+
+#[tauri::command]
+fn set_control_mode(state: State<'_, AppState>, mode: String) -> Result<String, String> {
+    let valid = security_core::validate_control_mode(&mode)?;
+    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
+    let msg = eng.set_control_mode(valid, "panel");
+    if let Ok(mut sec) = state.security.lock() {
+        sec.update_settings(SafetySettingsPatch {
+            manual_override: Some(valid == "manual"),
+            ..SafetySettingsPatch::default()
+        });
+        sec.record_outcome("set_control_mode", ActionSource::UserPanel, true, &msg);
+    }
+    Ok(msg)
+}
+
+#[tauri::command]
+fn update_myasus_controls(
+    state: State<'_, AppState>,
+    patch: MyAsusPatch,
+) -> Result<String, String> {
+    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
+    let msg = eng.update_myasus_controls(patch, "panel");
+    if let Ok(mut sec) = state.security.lock() {
+        sec.record_outcome("set_myasus_control", ActionSource::UserPanel, true, &msg);
+    }
+    Ok(msg)
 }
 
 #[tauri::command]
 fn set_battery_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
-    let parsed = match mode.to_ascii_lowercase().as_str() {
-        "lifespan" => BatteryMode::Lifespan,
-        "balanced" => BatteryMode::Balanced,
-        _ => BatteryMode::Full,
-    };
+    let parsed = security_core::validate_battery_mode(&mode)?;
+    if let Ok(mut sec) = state.security.lock() {
+        if let ActionDecision::Deny(reason) = sec.authorize("set_battery_mode", ActionSource::UserPanel, 0, false) {
+            return Err(reason);
+        }
+    }
     let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
-    eng.set_battery_mode(parsed, true, 90, "panel")
+    let res = eng.set_battery_mode(parsed, true, 90, "panel");
+    if let Ok(mut sec) = state.security.lock() {
+        sec.record_outcome(
+            "set_battery_mode",
+            ActionSource::UserPanel,
+            res.is_ok(),
+            match &res {
+                Ok(()) => eng.last_action.clone(),
+                Err(e) => e.clone(),
+            },
+        );
+    }
+    res
+}
+
+#[tauri::command]
+fn set_battery_limit(state: State<'_, AppState>, limit: u32) -> Result<String, String> {
+    let valid_limit = security_core::validate_battery_limit(limit)?;
+    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
+    let res = eng.set_battery_limit(valid_limit, "panel");
+    if let Ok(mut sec) = state.security.lock() {
+        sec.record_outcome(
+            "set_battery_limit",
+            ActionSource::UserPanel,
+            res.is_ok(),
+            res.as_ref().map_or_else(|e| e.clone(), |m| m.clone()),
+        );
+    }
+    res
+}
+
+#[tauri::command]
+fn set_auto_refresh_rate(state: State<'_, AppState>, enabled: bool) -> Result<String, String> {
+    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
+    Ok(eng.set_auto_refresh_rate(enabled, "panel"))
+}
+
+#[tauri::command]
+fn run_pc_boost(state: State<'_, AppState>) -> Result<hardware::PcBoostResult, String> {
+    let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
+    Ok(eng.run_pc_boost("omni"))
+}
+
+#[tauri::command]
+fn open_pc_manager() -> Result<String, String> {
+    hardware::open_pc_manager_native()
+}
+
+#[tauri::command]
+fn open_custom_tool(tool_id: String) -> Result<String, String> {
+    hardware::open_custom_tool_native(&tool_id)
+}
+
+#[tauri::command]
+fn mcp_list_tools(server: String) -> Result<String, String> {
+    mcp_bridge::list_mcp_tools(&server)
+}
+
+#[tauri::command]
+fn mcp_call_tool(server: String, tool_name: String, arguments: serde_json::Value) -> Result<String, String> {
+    mcp_bridge::call_mcp_tool(&server, &tool_name, arguments)
 }
 
 #[tauri::command]
@@ -325,6 +439,7 @@ async fn chat_ai(
         engine: Arc::clone(&state.engine),
         scheduler: Arc::clone(&state.scheduler),
         care: Arc::clone(&state.care),
+        security: Arc::clone(&state.security),
     };
     let abort = Arc::clone(&state.chat_abort);
     tauri::async_runtime::spawn_blocking(move || {
@@ -391,7 +506,7 @@ fn create_scheduled_task(
     let created = {
         let mut sched = state.scheduler.lock().map_err(|_| "Scheduler lock error")?;
         let task = sched.create(input);
-        let _ = sched.evaluate_tick(&state.engine, Some(&app));
+        let _ = sched.evaluate_tick(&state.engine, &state.security, Some(&app));
         task
     };
     Ok(created)
@@ -522,6 +637,94 @@ fn reject_action(
 ) -> Result<Option<PendingApproval>, String> {
     let mut gate = state.approvals.lock().map_err(|_| "Approval lock error")?;
     Ok(gate.reject(&id, Some(&app)))
+}
+
+#[tauri::command]
+fn get_safety_settings(state: State<'_, AppState>) -> Result<SafetySettings, String> {
+    let sec = state.security.lock().map_err(|_| "Security lock error")?;
+    Ok(sec.get_settings())
+}
+
+#[tauri::command]
+fn update_safety_settings(
+    state: State<'_, AppState>,
+    input: SafetySettingsPatch,
+) -> Result<SafetySettings, String> {
+    if let Some(paused) = input.paused {
+        if let Ok(mut eng) = state.engine.lock() {
+            let mut next = eng.settings.clone();
+            next.enabled = !paused;
+            eng.save_settings(next);
+        }
+    }
+    if let Some(manual) = input.manual_override {
+        if let Ok(mut eng) = state.engine.lock() {
+            eng.set_control_mode(if manual { "manual" } else { "auto" }, "panel");
+        }
+    }
+    let mut sec = state.security.lock().map_err(|_| "Security lock error")?;
+    Ok(sec.update_settings(input))
+}
+
+#[tauri::command]
+fn get_action_logs(state: State<'_, AppState>) -> Result<Vec<ActionAuditEntry>, String> {
+    let sec = state.security.lock().map_err(|_| "Security lock error")?;
+    Ok(sec.get_logs())
+}
+
+#[tauri::command]
+fn get_dashboard_preferences() -> serde_json::Value {
+    let path = settings::user_data_dir().join("dashboard-prefs.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .filter(|v: &serde_json::Value| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+#[tauri::command]
+fn update_dashboard_preference(key: String, value: serde_json::Value) -> Result<serde_json::Value, String> {
+    let clean_key = key.trim();
+    if clean_key.is_empty() || clean_key.len() > 80 {
+        return Err("Key preferensi tidak valid.".to_string());
+    }
+    let mut prefs = get_dashboard_preferences();
+    if let Some(obj) = prefs.as_object_mut() {
+        obj.insert(clean_key.to_string(), value);
+    }
+    let path = settings::user_data_dir().join("dashboard-prefs.json");
+    let json = serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| format!("Gagal menyimpan preferensi: {e}"))?;
+    Ok(prefs)
+}
+
+#[tauri::command]
+fn forget_dashboard_memory() -> Result<serde_json::Value, String> {
+    let dir = settings::user_data_dir();
+    let _ = fs::write(dir.join("notes.json"), "[]");
+    let _ = fs::write(dir.join("dashboard-prefs.json"), "{}");
+    Ok(serde_json::json!({ "ok": true, "cleared": true }))
+}
+
+#[tauri::command]
+fn export_dashboard_memory() -> Result<String, String> {
+    let dir = settings::user_data_dir();
+    let notes = get_memory_notes();
+    let prefs = get_dashboard_preferences();
+    let payload = serde_json::json!({
+        "exportedAt": chrono::Utc::now().to_rfc3339(),
+        "runtime": "omni-assistant-rust",
+        "preferences": prefs,
+        "notes": notes,
+    });
+    let file_name = format!(
+        "omni-memory-export-{}.json",
+        chrono::Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    let out_path = dir.join(file_name);
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    fs::write(&out_path, json).map_err(|e| format!("Gagal mengekspor memori: {e}"))?;
+    Ok(out_path.to_string_lossy().to_string())
 }
 
 fn position_bottom_right(win: &tauri::WebviewWindow, width: f64, height: f64) {
@@ -742,10 +945,12 @@ fn run_selftest_cli() {
     let engine_arc = Arc::new(Mutex::new(eng));
     let scheduler_arc = Arc::new(Mutex::new(TaskScheduler::new()));
     let care_arc = Arc::new(Mutex::new(LaptopCareEngine::new()));
+    let security_arc = Arc::new(Mutex::new(SecurityCore::new()));
     let ctx = AiRuntimeContext {
         engine: Arc::clone(&engine_arc),
         scheduler: Arc::clone(&scheduler_arc),
         care: Arc::clone(&care_arc),
+        security: Arc::clone(&security_arc),
     };
     let abort = Arc::new(AtomicBool::new(false));
 
@@ -854,10 +1059,15 @@ fn main() {
     let scheduler = Arc::new(Mutex::new(TaskScheduler::new()));
     let care = Arc::new(Mutex::new(LaptopCareEngine::new()));
     let approvals = Arc::new(Mutex::new(ApprovalGate::new()));
+    let security = Arc::new(Mutex::new(SecurityCore::new()));
 
     let bg_engine = Arc::clone(&engine);
     let bg_scheduler = Arc::clone(&scheduler);
     let bg_care = Arc::clone(&care);
+    let bg_security = Arc::clone(&security);
+    let ipc_security = Arc::clone(&security);
+    let chat_abort = Arc::new(AtomicBool::new(false));
+    let ipc_abort = Arc::clone(&chat_abort);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -865,9 +1075,10 @@ fn main() {
             scheduler,
             care,
             approvals,
+            security,
             expanded: Mutex::new(false),
             always_on_top: Mutex::new(true),
-            chat_abort: Arc::new(AtomicBool::new(false)),
+            chat_abort,
         })
         .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
@@ -893,13 +1104,26 @@ fn main() {
             // Start native Win32 Global Hotkeys (Ctrl+Shift+Space, Ctrl+Shift+S, Ctrl+Shift+V)
             hotkeys::start_global_hotkeys(app.handle().clone());
 
+            // Start zero-dependency local 2-way live sync IPC bridge (127.0.0.1:38421 <-> G-Helper 38422 + PhoneBox Voice)
+            ipc_bridge::start_ipc_server(
+                AiRuntimeContext {
+                    engine: Arc::clone(&bg_engine),
+                    scheduler: Arc::clone(&bg_scheduler),
+                    care: Arc::clone(&bg_care),
+                    security: Arc::clone(&ipc_security),
+                },
+                Arc::clone(&ipc_abort),
+                app.handle().clone(),
+            );
+
             let chat_item = MenuItem::with_id(app, "chat", "Buka / Tutup Chat (Ctrl+Shift+Space)", true, None::<&str>)?;
             let vision_item = MenuItem::with_id(app, "vision", "Analisis Layar (Ctrl+Shift+S)", true, None::<&str>)?;
             let clip_item = MenuItem::with_id(app, "clip", "Tanya Clipboard (Ctrl+Shift+V)", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let toggle_item = MenuItem::with_id(app, "toggle", "Tampilkan / Sembunyikan Omni", true, None::<&str>)?;
             let top_item = MenuItem::with_id(app, "toggle_top", "Toggle Selalu di Atas (Always on Top)", true, None::<&str>)?;
-            let trim_item = MenuItem::with_id(app, "trim_ram", "Ringankan RAM Sekarang (Native Rust)", true, None::<&str>)?;
+            let trim_item = MenuItem::with_id(app, "boost_pc", "⚡ Boost PC (RAM + Temp · Sinkron)", true, None::<&str>)?;
+            let pcm_item = MenuItem::with_id(app, "open_pcm", "Buka Microsoft PC Manager", true, None::<&str>)?;
             let sync_item = MenuItem::with_id(app, "sync_gh", "Sinkron 3 Arah (G-Helper + MyASUS)", true, None::<&str>)?;
             let awake_item = MenuItem::with_id(app, "toggle_awake", "Toggle Mode Awake (Cegah Sleep)", true, None::<&str>)?;
             let cam_item = MenuItem::with_id(app, "open_cam", "Buka AI Studio Camera", true, None::<&str>)?;
@@ -916,6 +1140,7 @@ fn main() {
                     &toggle_item,
                     &top_item,
                     &trim_item,
+                    &pcm_item,
                     &sync_item,
                     &awake_item,
                     &cam_item,
@@ -958,10 +1183,13 @@ fn main() {
                             let _ = w.set_always_on_top(next);
                         }
                     }
-                    "trim_ram" => {
+                    "boost_pc" => {
                         if let Ok(mut eng) = tray_engine.lock() {
-                            let _ = eng.free_memory();
+                            let _ = eng.run_pc_boost("omni");
                         }
+                    }
+                    "open_pcm" => {
+                        let _ = open_pc_manager();
                     }
                     "sync_gh" => {
                         if let Ok(mut eng) = tray_engine.lock() {
@@ -979,6 +1207,7 @@ fn main() {
                     }
                     "quit" => {
                         hardware::set_awake_mode(false);
+                        mcp_bridge::shutdown_all_sessions();
                         if let Ok(mut c) = tray_care.lock() {
                             c.save_if_needed(true);
                         }
@@ -1024,7 +1253,7 @@ fn main() {
                 }
 
                 if let Ok(mut sched) = bg_scheduler.lock() {
-                    let _ = sched.evaluate_tick(&bg_engine, Some(&loop_app));
+                    let _ = sched.evaluate_tick(&bg_engine, &bg_security, Some(&loop_app));
                 }
             });
 
@@ -1039,7 +1268,16 @@ fn main() {
             save_automation_settings,
             free_up_memory,
             set_fan_mode,
+            set_control_mode,
+            update_myasus_controls,
             set_battery_mode,
+            set_battery_limit,
+            set_auto_refresh_rate,
+            run_pc_boost,
+            open_pc_manager,
+            open_custom_tool,
+            mcp_list_tools,
+            mcp_call_tool,
             restore_auto_control,
             set_display_refresh_rate,
             sync_ghelper,
@@ -1078,6 +1316,14 @@ fn main() {
             request_approval,
             approve_action,
             reject_action,
+            // Security Core & Dashboard Memory
+            get_safety_settings,
+            update_safety_settings,
+            get_action_logs,
+            get_dashboard_preferences,
+            update_dashboard_preference,
+            forget_dashboard_memory,
+            export_dashboard_memory,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Omni Assistant Tauri v2");

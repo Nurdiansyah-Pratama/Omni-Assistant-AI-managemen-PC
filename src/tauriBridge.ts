@@ -10,12 +10,15 @@ import type { ChatRequest, ChatResponse, ChatStreamEvent } from "./types/chat";
 import type {
   AutomationSettings,
   BatteryMode,
+  ControlMode,
   CreateScheduledTaskInput,
   FanMode,
   InstalledAppEntry,
   LaptopHealthReport,
   MaintenanceItemId,
   MemoryCleanupResult,
+  MyAsusPatch,
+  PcBoostResult,
   PendingApproval,
   ScheduledTask,
   StartupAppStatus,
@@ -89,8 +92,18 @@ export function installTauriBridgeIfNeeded() {
       invoke<AutomationSettings>("save_automation_settings", { input }),
     freeUpMemory: () => invoke<MemoryCleanupResult>("free_up_memory"),
     setFanMode: (mode: FanMode) => invoke<void>("set_fan_mode", { mode }),
+    setControlMode: (mode: ControlMode) =>
+      invoke<string>("set_control_mode", { mode }),
+    updateMyAsusControls: (patch: MyAsusPatch) =>
+      invoke<string>("update_myasus_controls", { patch }),
+    onSystemStateChanged: (callback: () => void) =>
+      createTauriEventSub("assistant:system-state-changed", () => callback()),
     setBatteryMode: (mode: BatteryMode) =>
       invoke<void>("set_battery_mode", { mode }),
+    setBatteryLimit: (limit: number) =>
+      invoke<string>("set_battery_limit", { limit }),
+    setAutoRefreshRate: (enabled: boolean) =>
+      invoke<string>("set_auto_refresh_rate", { enabled }),
     restoreAutoControl: (target?: "all" | "fan" | "battery") =>
       invoke<{ message: string }>("restore_auto_control", {
         target: target ?? "all",
@@ -176,10 +189,11 @@ export function installTauriBridgeIfNeeded() {
       invoke<TaskManagerSnapshot>("get_task_manager_snapshot"),
     listInstalledApps: (query?: string) =>
       invoke<InstalledAppEntry[]>("list_installed_apps", { query }),
-    openPcManager: async () =>
-      "Task Manager & Pembersih %TEMP% kini berjalan 100% native di Omni Rust Core.",
+    openPcManager: () => invoke<string>("open_pc_manager"),
+    openCustomTool: (toolId: string) =>
+      invoke<string>("open_custom_tool", { toolId }),
     runPcBoost: async () => {
-      const res = await invoke<MemoryCleanupResult>("free_up_memory");
+      const res = await invoke<PcBoostResult>("run_pc_boost");
       return res.message;
     },
     listPendingApprovals: () =>
@@ -196,22 +210,48 @@ export function installTauriBridgeIfNeeded() {
         callback,
       ),
 
-    // Live Dashboard Snapshot derived from Native Rust Telemetry
+    // Live Dashboard Snapshot derived 100% from real Native Rust Telemetry, SecurityCore & Task Snapshot
     getDashboardSnapshot: async () => {
-      const st = await invoke<SystemStatus>("get_system_status").catch(
-        () => null,
-      );
-      const tasks = await invoke<ScheduledTask[]>(
-        "list_scheduled_tasks",
-      ).catch(() => []);
+      const [st, tasks, safety, auditLogs, tmSnap, prefs, notes] =
+        await Promise.all([
+          invoke<SystemStatus>("get_system_status").catch(() => null),
+          invoke<ScheduledTask[]>("list_scheduled_tasks").catch(() => []),
+          invoke<{
+            paused: boolean;
+            dryRun: boolean;
+            manualOverride: boolean;
+            whitelistProcesses: string[];
+            blacklistedActions: string[];
+          }>("get_safety_settings").catch(() => null),
+          invoke<
+            Array<{
+              action: string;
+              status: "allowed" | "blocked" | "dry-run" | "failed" | "success";
+              reason: string;
+              createdAt: string;
+            }>
+          >("get_action_logs").catch(() => []),
+          invoke<TaskManagerSnapshot>("get_task_manager_snapshot").catch(
+            () => null,
+          ),
+          invoke<Record<string, unknown>>("get_dashboard_preferences").catch(
+            () => ({}),
+          ),
+          invoke<Array<{ id: string; note: string; createdAt: string }>>(
+            "get_memory_notes",
+          ).catch(() => []),
+        ]);
+
       const now = new Date().toISOString();
       const activeProfile = {
         name:
-          st?.workloadState === "gaming"
-            ? "Gaming"
-            : st?.workloadState === "heavy"
-              ? "Performance"
-              : "Auto (Rust Core)",
+          st?.controlMode === "manual"
+            ? "Manual"
+            : st?.workloadState === "gaming"
+              ? "Gaming"
+              : st?.workloadState === "heavy"
+                ? "Performance"
+                : "Auto (Rust Core)",
         activation: {},
         priority: 1,
         fanMode: st?.fanMode ?? ("standard" as const),
@@ -221,24 +261,77 @@ export function installTauriBridgeIfNeeded() {
           st?.topMemoryProcesses.slice(0, 4).map((p) => p.name) ?? [],
         cooldownSeconds: 20,
       };
+
+      // Honest telemetry-derived confidence (0 if telemetry unavailable, never a fake constant)
+      const sensorSignals = [
+        st?.cpuLoadPercent !== null && st?.cpuLoadPercent !== undefined,
+        st?.temperatureCelsius !== null && st?.temperatureCelsius !== undefined,
+        st?.batteryPercent !== null && st?.batteryPercent !== undefined,
+        st?.hardwareMonitorConnected === true,
+      ].filter(Boolean).length;
+      const computedConfidence = st
+        ? Number((0.4 + sensorSignals * 0.14).toFixed(2))
+        : 0;
+      const computedStability = st
+        ? Number(
+            (
+              st.activeOverrides?.fan || st.activeOverrides?.battery
+                ? 0.75
+                : st.ghelperLiveConnected
+                  ? 0.94
+                  : 0.85
+            ).toFixed(2),
+          )
+        : 0;
+
+      // Real audit-log derived automation quality score
+      const completedLogs = auditLogs.filter(
+        (l) => l.status === "success" || l.status === "failed",
+      );
+      const successLogs = completedLogs.filter((l) => l.status === "success");
+      const qualityScore =
+        completedLogs.length > 0
+          ? Math.round((successLogs.length / completedLogs.length) * 100)
+          : st
+            ? 100
+            : 0;
+
+      // Real OS PIDs from TaskManagerSnapshot (never synthetic array index!)
+      const runningProcesses = (tmSnap?.topProcesses ?? [])
+        .slice(0, 10)
+        .map((p) => ({
+          name: p.name,
+          pid: p.pid,
+          memoryMb: p.memoryMb,
+          mainWindowTitle: p.windowTitle || undefined,
+        }));
+
+      const resolvedSafety = safety ?? {
+        paused: !(st?.automationEnabled ?? true),
+        dryRun: false,
+        manualOverride: st?.controlMode === "manual",
+        whitelistProcesses: [],
+        blacklistedActions: [],
+      };
+
       return {
         context: {
-          activeApp: st?.topMemoryProcesses[0]?.name ?? "",
-          activeWindowTitle: st?.workloadSummary ?? "Omni Rust Core",
-          runningProcesses: (st?.topMemoryProcesses ?? []).map((p, i) => ({
-            name: p.name,
-            pid: i,
-            memoryMb: p.memoryMb,
-          })),
+          activeApp: runningProcesses[0]?.name ?? "",
+          activeWindowTitle: st?.workloadSummary ?? "",
+          runningProcesses,
           cpuUsage: Math.round(st?.cpuLoadPercent ?? 0),
           cpuTemp: st?.temperatureCelsius ?? null,
           gpuUsage: st?.gpuLoadPercent ?? null,
           ramUsage: Math.round(st?.memoryUsedPercent ?? 0),
           ssdUsage: st?.samsungMagician.activityPercent ?? null,
-          batteryState: st?.onBattery ? "discharging" : "charging",
+          batteryState: st
+            ? st.onBattery
+              ? "discharging"
+              : "charging"
+            : "unknown",
           isFullscreen: false,
           networkActivityKbps: null,
-          detectedActivity: st?.workloadSummary ?? "Omni Rust Core",
+          detectedActivity: st?.workloadSummary ?? "Menunggu telemetri...",
           sampledAt: st?.updatedAt ?? now,
         },
         profile: {
@@ -250,15 +343,23 @@ export function installTauriBridgeIfNeeded() {
             st?.lastAction ||
             "Native Rust Core memantau suhu EC ASUS, baterai, RAM, G-Helper, dan Smart Scheduler.",
           reasonDetails: [],
-          activeProfileConfidence: 0.96,
+          activeProfileConfidence: computedConfidence,
           candidateConfidence: 0,
           candidateSince: null,
-          profileStabilityScore: 0.96,
+          profileStabilityScore: computedStability,
           profileLockedUntil: null,
           logs: [],
         },
-        manualProfile: null,
-        profiles: [activeProfile],
+        manualProfile: st?.controlMode === "manual" ? "Manual" : null,
+        profiles: [
+          activeProfile,
+          { ...activeProfile, name: "Performance", fanMode: "performance" as const },
+          { ...activeProfile, name: "Standard", fanMode: "standard" as const },
+          { ...activeProfile, name: "Whisper", fanMode: "whisper" as const },
+        ].filter(
+          (item, idx, arr) =>
+            arr.findIndex((x) => x.name === item.name) === idx,
+        ),
         workflows: tasks.map((t) => ({
           name: t.title,
           trigger: { type: t.triggerType, threshold: t.threshold },
@@ -267,85 +368,86 @@ export function installTauriBridgeIfNeeded() {
           cooldownSeconds: 60,
         })),
         workflowLogs: [],
-        actionLogs: st?.lastAction
-          ? [
-              {
-                action: "Omni Rust Core",
-                status: "success" as const,
-                reason: st.lastAction,
-                createdAt: st.updatedAt,
-              },
-            ]
-          : [],
-        safety: {
-          paused: !(st?.automationEnabled ?? true),
-          dryRun: false,
-          manualOverride: Boolean(
-            st?.activeOverrides?.fan || st?.activeOverrides?.battery,
-          ),
-          whitelistProcesses: [],
-          blacklistedActions: [],
-        },
+        actionLogs: auditLogs,
+        safety: resolvedSafety,
         memoryInsights: {
-          topApps: st?.topMemoryProcesses.slice(0, 5).map((p) => p.name) ?? [],
+          topApps: runningProcesses.slice(0, 5).map((p) => p.name),
           topProfiles: [activeProfile.name],
           averageCpuTemp: st?.temperatureCelsius ?? null,
           averageRamUsage: st?.memoryUsedPercent ?? null,
           behaviorInsights: [
-            "Berjalan di Omni Assistant v1.0.0 Native Rust + Tauri v2 (EXE <4 MB, hemat RAM).",
+            `Security Core aktif (${auditLogs.length} audit log · Dry-Run: ${resolvedSafety.dryRun ? "ON" : "OFF"}).`,
+            ...(st?.hardwareIntel?.throttling.cpuClockMhz
+              ? [
+                  `CPU Clock ${st.hardwareIntel.throttling.cpuClockMhz} MHz · Tren suhu: ${st.hardwareIntel.thermalTrend.trend}.`,
+                ]
+              : []),
           ],
-          predictiveInsights: [],
-          optimizationRecommendations: [],
+          predictiveInsights: st?.hardwareIntel?.predictiveInsights ?? [],
+          optimizationRecommendations: st?.hardwareIntel?.recommendations ?? [],
         },
         memory: {
-          preferences: {},
+          preferences: prefs,
           manualRules: [],
           workflowHistory: [],
-          decisions: [],
+          decisions: notes.map((n) => ({ note: n.note, createdAt: n.createdAt })),
         },
         decisionSummary: {
           decisions: [],
           explanations: [],
-          predictiveInsights: [],
-          optimizationRecommendations: [],
-          automationQualityScore: 98,
+          predictiveInsights: st?.hardwareIntel?.predictiveInsights ?? [],
+          optimizationRecommendations: st?.hardwareIntel?.recommendations ?? [],
+          automationQualityScore: qualityScore,
           generatedAt: now,
         },
         error: null,
         updatedAt: now,
       };
     },
-    updateDashboardSafety: async (input) => {
-      if (typeof input.paused === "boolean") {
-        const cur = await invoke<AutomationSettings>("get_automation_settings");
-        await invoke("save_automation_settings", {
-          input: { ...cur, enabled: !input.paused },
-        });
-      }
-      return input as never;
-    },
+    updateDashboardSafety: (input) =>
+      invoke("update_safety_settings", { input }),
     setManualProfile: async (profileName) => {
-      if (!profileName) {
+      if (!profileName || profileName === "Auto (Rust Core)") {
         await invoke("restore_auto_control", { target: "all" });
       } else if (
         profileName.toLowerCase().includes("perf") ||
         profileName.toLowerCase().includes("gam")
       ) {
         await invoke("set_fan_mode", { mode: "performance" });
+      } else if (profileName.toLowerCase().includes("whisp")) {
+        await invoke("set_fan_mode", { mode: "whisper" });
+      } else if (profileName.toLowerCase().includes("manual")) {
+        await invoke("set_control_mode", { mode: "manual" });
       } else {
         await invoke("set_fan_mode", { mode: "standard" });
       }
-      return {} as never;
+      return window.assistant!.getDashboardSnapshot();
     },
-    updateDashboardPreference: async () => ({}),
-    forgetMemory: async () => ({}),
-    exportMemory: async () => null,
-    importMemory: async () => null,
+    updateDashboardPreference: (input) =>
+      invoke("update_dashboard_preference", {
+        key: input.key,
+        value: input.value,
+      }),
+    forgetMemory: () => invoke("forget_dashboard_memory"),
+    exportMemory: () => invoke<string>("export_dashboard_memory"),
+    importMemory: async () => {
+      throw new Error(
+        "Import memory belum didukung di mode Tauri Native (edit notes.json di %APPDATA%\\omni-assistant).",
+      );
+    },
     transcribeAudio: async () => ({
       ok: false,
-      error: "Gunakan dikte suara Windows (Win+H) atau ketik langsung di chat.",
+      error: "Input suara lokal belum aktif di Tauri Native. Gunakan dikte Windows (Win+H) atau ketik langsung.",
     }),
-    setSamsungMode: async () => {},
-    openSamsungMagician: async () => {},
+    setSamsungMode: async () => {
+      throw new Error(
+        "Kontrol Samsung Magician dinonaktifkan di Tauri Native agar hemat RAM (gunakan CrystalDiskInfo untuk cek SMART SSD).",
+      );
+    },
+    openSamsungMagician: async () => {
+      throw new Error(
+        "Samsung Magician tidak dikelola dari Tauri Native (buka CrystalDiskInfo di panel Tools).",
+      );
+    },
   };
 }

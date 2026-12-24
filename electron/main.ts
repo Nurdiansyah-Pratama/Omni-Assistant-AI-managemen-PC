@@ -452,6 +452,18 @@ function createAssistantWindow() {
   if (process.env.VITE_DEV_SERVER_URL) {
     void assistantWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
   } else {
+    assistantWindow.webContents.session.webRequest.onHeadersReceived(
+      (details, callback) => {
+        callback({
+          responseHeaders: {
+            ...details.responseHeaders,
+            "Content-Security-Policy": [
+              "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+            ],
+          },
+        });
+      },
+    );
     void assistantWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
 

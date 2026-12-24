@@ -51,8 +51,15 @@ export function useSystemControl(enabled = true) {
       window.assistant.getAutomationSettings().then(setSettings),
       refresh(),
     ]);
+    const unlistenSync = window.assistant.onSystemStateChanged?.(() => {
+      void refresh();
+      void window.assistant?.getAutomationSettings().then(setSettings);
+    });
     const interval = window.setInterval(() => void refresh(), 15_000);
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      unlistenSync?.();
+    };
   }, [enabled, refresh]);
 
   const runAction = async (

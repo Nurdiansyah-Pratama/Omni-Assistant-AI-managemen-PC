@@ -32,8 +32,8 @@ export function useDashboard(enabled = true) {
     try {
       await action();
       await refresh();
-    } catch {
-      setError("Aksi dashboard gagal.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Aksi dashboard gagal.");
     } finally {
       setIsBusy(false);
     }

@@ -61,6 +61,22 @@ pub struct MemoryCleanupResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PcBoostResult {
+    pub ram_before_pct: u8,
+    pub ram_after_pct: u8,
+    pub ram_freed_mb: u64,
+    pub temp_cleaned_mb: f64,
+    pub temp_files_deleted: usize,
+    pub trimmed_processes: usize,
+    pub pc_manager_installed: bool,
+    pub pc_manager_running: bool,
+    pub triggered_by: String,
+    pub boosted_at: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DisplayRefreshInfo {
     pub width: u32,
     pub height: u32,
@@ -116,6 +132,20 @@ impl HardwareSampler {
         sys.refresh_memory();
         let disks = Disks::new_with_refreshed_list();
         Self { sys, disks }
+    }
+
+    pub fn total_ram_mb(&self) -> u64 {
+        self.sys.total_memory() / (1024 * 1024)
+    }
+
+    pub fn avg_cpu_clock_mhz(&mut self) -> u64 {
+        self.sys.refresh_cpu_frequency();
+        let cpus = self.sys.cpus();
+        if cpus.is_empty() {
+            return 0;
+        }
+        let sum: u64 = cpus.iter().map(|c| c.frequency()).sum();
+        sum / (cpus.len() as u64)
     }
 
     pub fn sample_metrics(&mut self) -> (f32, u8, u64, Vec<ProcessMemItem>, bool, bool) {
@@ -490,6 +520,471 @@ pub fn free_up_memory_safe() -> MemoryCleanupResult {
         attempted_processes: attempted,
         trimmed_processes: trimmed,
         released_mb,
+        message,
+    }
+}
+
+/// Detect Microsoft PC Manager installation & live service/UI processes natively (zero PowerShell!).
+pub fn detect_pc_manager_status() -> crate::startup_and_tasks::PcManagerStatus {
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    let mut service_running = false;
+    let mut app_open = false;
+
+    for proc in sys.processes().values() {
+        let low = proc
+            .name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .trim_end_matches(".exe")
+            .to_string();
+        if low == "mspcmanagerservice" || low == "mspcmanagercore" {
+            service_running = true;
+        } else if low == "mspcmanager" {
+            app_open = true;
+        }
+    }
+
+    let protocol_registered = {
+        #[cfg(windows)]
+        {
+            use windows::core::PCWSTR;
+            use windows::Win32::System::Registry::{
+                RegCloseKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+            };
+            let sub_w: Vec<u16> = "Software\\Classes\\ms-pcmanager"
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
+            unsafe {
+                let mut hkey = HKEY::default();
+                let ok = RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    PCWSTR(sub_w.as_ptr()),
+                    Some(0),
+                    KEY_READ,
+                    &mut hkey,
+                )
+                .is_ok();
+                if ok {
+                    let _ = RegCloseKey(hkey);
+                }
+                ok
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+
+    let installed = protocol_registered || service_running || app_open;
+    crate::startup_and_tasks::PcManagerStatus {
+        installed,
+        service_running,
+        app_open,
+        package_family_name: installed.then(|| "Microsoft.MicrosoftPCManager_8wekyb3d8bbwe".to_string()),
+    }
+}
+
+/// Launch Microsoft PC Manager natively via AUMID Shell AppsFolder (fallback: ms-pcmanager: protocol).
+pub fn open_pc_manager_native() -> Result<String, String> {
+    let aumid = r"shell:AppsFolder\Microsoft.MicrosoftPCManager_8wekyb3d8bbwe!App";
+    if crate::asus_acpi::open_shell_target(aumid).is_ok() {
+        return Ok("Microsoft PC Manager dibuka.".to_string());
+    }
+    crate::asus_acpi::open_shell_target("ms-pcmanager:")?;
+    Ok("Microsoft PC Manager dibuka (via protokol ms-pcmanager).".to_string())
+}
+
+fn find_rclone_exe_native() -> Option<std::path::PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let winget_dir = std::path::PathBuf::from(&local)
+        .join("Microsoft")
+        .join("WinGet")
+        .join("Packages")
+        .join("Rclone.Rclone_Microsoft.Winget.Source_8wekyb3d8bbwe");
+    if let Ok(rd) = std::fs::read_dir(&winget_dir) {
+        for entry in rd.flatten() {
+            let candidate = entry.path().join("rclone.exe");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn find_yazi_exe_native() -> Option<std::path::PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let winget_dir = std::path::PathBuf::from(&local)
+        .join("Microsoft")
+        .join("WinGet")
+        .join("Packages")
+        .join("sxyazi.yazi_Microsoft.Winget.Source_8wekyb3d8bbwe");
+    if let Ok(rd) = std::fs::read_dir(&winget_dir) {
+        for entry in rd.flatten() {
+            let candidate = entry.path().join("yazi.exe");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    let local_prog = std::path::PathBuf::from(&local).join("Programs").join("Yazi").join("yazi.exe");
+    if local_prog.exists() {
+        return Some(local_prog);
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in path_env.split(';') {
+            let candidate = std::path::PathBuf::from(dir.trim()).join("yazi.exe");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn find_live_wallpaper_exe_native(bin_name: &str) -> Option<std::path::PathBuf> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    let cands = [
+        std::path::PathBuf::from(&local)
+            .join("Programs")
+            .join("LiveWallpaper")
+            .join(bin_name),
+        std::path::PathBuf::from(&profile)
+            .join(".gemini")
+            .join("antigravity")
+            .join("scratch")
+            .join("live-wallpaper")
+            .join("target")
+            .join("release")
+            .join(bin_name),
+    ];
+    cands.into_iter().find(|p| p.exists())
+}
+
+/// Launch custom user apps & system tools natively (0 MB RAM when closed).
+pub fn open_custom_tool_native(tool_id: &str) -> Result<String, String> {
+    open_custom_tool_with_path(tool_id, None)
+}
+
+pub fn open_custom_tool_with_path(tool_id: &str, file_path: Option<&str>) -> Result<String, String> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    match tool_id.trim().to_ascii_lowercase().as_str() {
+        "concat" => {
+            let exe = crate::mcp_bridge::find_concat_exe()
+                .ok_or_else(|| "Concat (concat.exe) belum terpasang.".to_string())?;
+            crate::mcp_bridge::open_file_in_app(&exe, file_path)?;
+            Ok(match file_path {
+                Some(p) if !p.trim().is_empty() => format!("Concat dibuka dengan proyek: {p}"),
+                _ => "Concat (Video Editor pengganti CapCut) dibuka.".to_string(),
+            })
+        }
+        "figcraft" => {
+            let exe = crate::mcp_bridge::find_figcraft_exe()
+                .ok_or_else(|| "FigCraft (figcraft.exe) belum terpasang.".to_string())?;
+            crate::mcp_bridge::open_file_in_app(&exe, file_path)?;
+            Ok(match file_path {
+                Some(p) if !p.trim().is_empty() => format!("FigCraft dibuka dengan dokumen: {p}"),
+                _ => "FigCraft (UI Design & Prototyping) dibuka.".to_string(),
+            })
+        }
+        "live_wallpaper" | "livewallpaper" | "wallpaper" => {
+            let sub_cmd = file_path.map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+            match sub_cmd.as_str() {
+                "pause" | "resume" | "toggle-pause" | "toggle_pause" => {
+                    let daemon = find_live_wallpaper_exe_native("wallpaper_daemon.exe")
+                        .ok_or_else(|| "wallpaper_daemon.exe (Live Wallpaper) tidak ditemukan.".to_string())?;
+                    let mut cmd = std::process::Command::new(&daemon);
+                    cmd.arg("--toggle-pause");
+                    if let Some(dir) = daemon.parent() {
+                        cmd.current_dir(dir);
+                    }
+                    cmd.spawn().map_err(|e| format!("Gagal pause/resume Live Wallpaper: {e}"))?;
+                    Ok("Live Wallpaper di-toggle Pause/Resume.".to_string())
+                }
+                "mute" | "unmute" | "toggle-mute" | "toggle_mute" => {
+                    let daemon = find_live_wallpaper_exe_native("wallpaper_daemon.exe")
+                        .ok_or_else(|| "wallpaper_daemon.exe (Live Wallpaper) tidak ditemukan.".to_string())?;
+                    let mut cmd = std::process::Command::new(&daemon);
+                    cmd.arg("--toggle-mute");
+                    if let Some(dir) = daemon.parent() {
+                        cmd.current_dir(dir);
+                    }
+                    cmd.spawn().map_err(|e| format!("Gagal mute/unmute Live Wallpaper: {e}"))?;
+                    Ok("Audio Live Wallpaper di-toggle Mute/Unmute.".to_string())
+                }
+                "reload" => {
+                    let daemon = find_live_wallpaper_exe_native("wallpaper_daemon.exe")
+                        .ok_or_else(|| "wallpaper_daemon.exe (Live Wallpaper) tidak ditemukan.".to_string())?;
+                    let mut cmd = std::process::Command::new(&daemon);
+                    cmd.arg("--reload");
+                    if let Some(dir) = daemon.parent() {
+                        cmd.current_dir(dir);
+                    }
+                    cmd.spawn().map_err(|e| format!("Gagal reload Live Wallpaper: {e}"))?;
+                    Ok("Konfigurasi Live Wallpaper dimuat ulang.".to_string())
+                }
+                "quit" | "stop" => {
+                    let daemon = find_live_wallpaper_exe_native("wallpaper_daemon.exe")
+                        .ok_or_else(|| "wallpaper_daemon.exe (Live Wallpaper) tidak ditemukan.".to_string())?;
+                    let mut cmd = std::process::Command::new(&daemon);
+                    cmd.arg("--quit");
+                    if let Some(dir) = daemon.parent() {
+                        cmd.current_dir(dir);
+                    }
+                    cmd.spawn().map_err(|e| format!("Gagal menghentikan Live Wallpaper: {e}"))?;
+                    Ok("Live Wallpaper daemon dihentikan dengan aman.".to_string())
+                }
+                "daemon" => {
+                    let daemon = find_live_wallpaper_exe_native("wallpaper_daemon.exe")
+                        .ok_or_else(|| "wallpaper_daemon.exe (Live Wallpaper) tidak ditemukan.".to_string())?;
+                    crate::asus_acpi::launch_exe_detached(&daemon)?;
+                    Ok("Live Wallpaper daemon dijalankan di background tray.".to_string())
+                }
+                _ => {
+                    let exe = find_live_wallpaper_exe_native("wallpaper_ui.exe")
+                        .or_else(|| find_live_wallpaper_exe_native("wallpaper_daemon.exe"))
+                        .ok_or_else(|| "Live Wallpaper (wallpaper_ui.exe) tidak ditemukan.".to_string())?;
+                    crate::asus_acpi::launch_exe_detached(&exe)?;
+                    Ok("Live Wallpaper (Native Rust) dibuka.".to_string())
+                }
+            }
+        }
+        "yogurt" => {
+            let cands = [
+                std::path::PathBuf::from(&local).join("Programs").join("Yogurt").join("Yogurt.exe"),
+                std::path::PathBuf::from(&profile)
+                    .join(".gemini").join("antigravity").join("scratch")
+                    .join("yogurt-custom").join("app").join("dist").join("Yogurt-windows-x64.exe"),
+            ];
+            let exe = cands.into_iter().find(|p| p.exists())
+                .ok_or_else(|| "Yogurt.exe tidak ditemukan.".to_string())?;
+            crate::asus_acpi::launch_exe_detached(&exe)?;
+            Ok("Yogurt Custom dibuka.".to_string())
+        }
+        "bottom" | "btm" => {
+            let exe = std::path::PathBuf::from(&local).join("Apps").join("bottom").join("bin").join("btm.exe");
+            if !exe.exists() {
+                return Err("btm.exe (bottom) tidak ditemukan.".to_string());
+            }
+            let exe_s = exe.to_string_lossy().to_string();
+            let wt_ok = std::process::Command::new("wt.exe")
+                .args(["--title", "bottom (btm)", &exe_s])
+                .spawn()
+                .is_ok();
+            if !wt_ok {
+                crate::asus_acpi::open_shell_target(&exe_s)?;
+            }
+            Ok("bottom (btm) dibuka di terminal.".to_string())
+        }
+        "yazi" => {
+            let exe = find_yazi_exe_native()
+                .ok_or_else(|| "yazi.exe tidak ditemukan.".to_string())?;
+            let exe_s = exe.to_string_lossy().to_string();
+            let target_dir = file_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && std::path::Path::new(s).exists())
+                .map(String::from)
+                .unwrap_or_else(|| profile.clone());
+            let wt_ok = std::process::Command::new("wt.exe")
+                .args(["--title", "Yazi File Manager", "-d", &target_dir, &exe_s])
+                .spawn()
+                .is_ok();
+            if !wt_ok {
+                let mut cmd = std::process::Command::new(&exe);
+                cmd.current_dir(&target_dir);
+                cmd.spawn().map_err(|e| format!("Gagal membuka Yazi: {e}"))?;
+            }
+            Ok(format!("Yazi File Manager dibuka di {target_dir}."))
+        }
+        "rclone" => {
+            use base64::Engine as _;
+            let exe = find_rclone_exe_native()
+                .ok_or_else(|| "rclone.exe tidak ditemukan.".to_string())?;
+            let exe_s = exe.to_string_lossy().replace('\'', "''");
+            let dir_s = exe
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\'', "''"))
+                .unwrap_or_default();
+            let ps_script = format!(
+                "$env:Path = '{dir_s};' + $env:Path\n\
+                 Write-Host '=== rclone Cloud Sync CLI ===' -ForegroundColor Cyan\n\
+                 & '{exe_s}' version | Select-Object -First 2\n\
+                 Write-Host ''\n\
+                 Write-Host 'Remotes terkonfigurasi:' -ForegroundColor Yellow\n\
+                 $r = & '{exe_s}' listremotes\n\
+                 if ($r) {{ $r }} else {{ Write-Host '  (belum ada remote - ketik: rclone config)' -ForegroundColor DarkGray }}\n\
+                 Write-Host ''\n\
+                 Write-Host 'Perintah cepat: rclone config | rclone sync | rclone rcd --rc-web-gui' -ForegroundColor Green"
+            );
+            let utf16_bytes: Vec<u8> = ps_script
+                .encode_utf16()
+                .flat_map(|u| u.to_le_bytes())
+                .collect();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&utf16_bytes);
+
+            let wt_ok = std::process::Command::new("wt.exe")
+                .args(["--title", "rclone CLI", "--", "powershell.exe", "-NoLogo", "-NoExit", "-EncodedCommand", &b64])
+                .spawn()
+                .is_ok();
+            if !wt_ok {
+                let _ = std::process::Command::new("powershell.exe")
+                    .args(["-NoLogo", "-NoExit", "-EncodedCommand", &b64])
+                    .spawn();
+            }
+            Ok("rclone CLI dibuka di terminal.".to_string())
+        }
+        "crystaldiskinfo" | "crystaldisk" | "diskinfo" => {
+            let cands = [
+                std::path::PathBuf::from(&local).join("Programs").join("CrystalDiskInfo").join("DiskInfo64.exe"),
+                std::path::PathBuf::from(r"C:\Program Files\CrystalDiskInfo\DiskInfo64.exe"),
+                std::path::PathBuf::from(r"C:\Program Files (x86)\CrystalDiskInfo\DiskInfo64.exe"),
+            ];
+            let exe = cands.into_iter().find(|p| p.exists())
+                .ok_or_else(|| "CrystalDiskInfo (DiskInfo64.exe) belum terpasang.".to_string())?;
+            crate::asus_acpi::open_shell_target(&exe.to_string_lossy())?;
+            Ok("CrystalDiskInfo (S.M.A.R.T. SSD) dibuka.".to_string())
+        }
+        "system_informer" | "systeminformer" | "sysinformer" => {
+            let cands = [
+                std::path::PathBuf::from(r"C:\Program Files\SystemInformer\SystemInformer.exe"),
+                std::path::PathBuf::from(r"C:\Program Files (x86)\SystemInformer\SystemInformer.exe"),
+                std::path::PathBuf::from(&local).join("Programs").join("SystemInformer").join("SystemInformer.exe"),
+            ];
+            let exe = cands.into_iter().find(|p| p.exists())
+                .ok_or_else(|| "SystemInformer.exe tidak ditemukan.".to_string())?;
+            crate::asus_acpi::open_shell_target(&exe.to_string_lossy())?;
+            Ok("System Informer dibuka.".to_string())
+        }
+        other => Err(format!("Tool '{other}' tidak dikenal.")),
+    }
+}
+
+/// Native PC Manager-style Boost:
+/// 1) Safe working-set RAM trim across eligible user/background processes (`K32EmptyWorkingSet`)
+/// 2) Safe unlocked `%TEMP%` junk cleanup (in-use files skipped cleanly)
+/// Results update OS-wide memory counters & `%TEMP%` immediately so Microsoft PC Manager mirrors them too!
+pub fn run_pc_boost_native(triggered_by: &str) -> PcBoostResult {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    let total_mem = sys.total_memory().max(1);
+    let free_before = sys.available_memory();
+    let used_before = total_mem.saturating_sub(free_before);
+    let ram_before_pct = ((used_before as f64 / total_mem as f64) * 100.0).round() as u8;
+
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+
+    const EXCLUDED: &[&str] = &[
+        "idle",
+        "system",
+        "registry",
+        "memory compression",
+        "secure system",
+        "csrss",
+        "smss",
+        "wininit",
+        "services",
+        "lsass",
+        "winlogon",
+        "fontdrvhost",
+        "dwm",
+        "explorer",
+        "msmpeng",
+        "securityhealthservice",
+        "vmmem",
+        "vmmemwsl",
+        "com.docker.backend",
+        "omni-assistant-rust",
+        "omni assistant",
+        "ghelper",
+        "ai_studio_camera",
+        "wallpaper_daemon",
+        "wallpaper_ui",
+        "mspcmanager",
+        "mspcmanagercore",
+        "mspcmanagerservice",
+    ];
+
+    let mut candidates: Vec<(u32, u64)> = sys
+        .processes()
+        .iter()
+        .filter_map(|(pid, proc)| {
+            let mem = proc.memory();
+            if mem < 24 * 1024 * 1024 {
+                return None;
+            }
+            let name = proc
+                .name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .trim_end_matches(".exe")
+                .to_string();
+            if EXCLUDED.contains(&name.as_str()) {
+                return None;
+            }
+            Some((pid.as_u32(), mem))
+        })
+        .collect();
+
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    candidates.truncate(28);
+
+    let mut trimmed = 0usize;
+    #[cfg(windows)]
+    for (pid, _) in &candidates {
+        unsafe {
+            if let Ok(handle) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, false, *pid) {
+                if K32EmptyWorkingSet(handle).as_bool() {
+                    trimmed += 1;
+                }
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+
+    // Safe %TEMP% cleanup (skips files modified within 24h, symlinks, and locked files)
+    let temp_stats = crate::startup_and_tasks::clean_temp_dir_safe(
+        &std::env::temp_dir(),
+        crate::startup_and_tasks::DEFAULT_TEMP_MIN_AGE_SECS,
+        false,
+    );
+    let temp_deleted = temp_stats.removed_files + temp_stats.removed_dirs;
+
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    sys.refresh_memory();
+    let free_after = sys.available_memory();
+    let used_after = total_mem.saturating_sub(free_after);
+    let ram_after_pct = ((used_after as f64 / total_mem as f64) * 100.0).round() as u8;
+    let ram_freed_mb = free_after.saturating_sub(free_before) / (1024 * 1024);
+    let temp_cleaned_mb = temp_stats.freed_mb();
+
+    let pcm = detect_pc_manager_status();
+    let src_label = match triggered_by {
+        "ghelper" => "G-Helper",
+        "chat" => "Omni Chat",
+        _ => "Omni",
+    };
+    let message = format!(
+        "⚡ PC Boost selesai ({src_label}): RAM {ram_before_pct}% → {ram_after_pct}% (+{ram_freed_mb} MB bebas, {trimmed} proses) · Temp -{temp_cleaned_mb:.1} MB ({temp_deleted} item >24j, {} baru aman dilewati).",
+        temp_stats.skipped_recent
+    );
+
+    PcBoostResult {
+        ram_before_pct: ram_before_pct.min(100),
+        ram_after_pct: ram_after_pct.min(100),
+        ram_freed_mb,
+        temp_cleaned_mb,
+        temp_files_deleted: temp_deleted,
+        trimmed_processes: trimmed,
+        pc_manager_installed: pcm.installed,
+        pc_manager_running: pcm.service_running || pcm.app_open,
+        triggered_by: triggered_by.to_string(),
+        boosted_at: chrono::Utc::now().to_rfc3339(),
         message,
     }
 }

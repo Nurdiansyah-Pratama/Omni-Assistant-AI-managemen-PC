@@ -1,5 +1,49 @@
-export type FanMode = "standard" | "performance";
+export type FanMode = "whisper" | "standard" | "performance";
+export type ControlMode = "auto" | "manual";
 export type BatteryMode = "full" | "balanced" | "lifespan";
+
+export interface MyAsusState {
+  fnLock: boolean;
+  touchpadEnabled: boolean;
+  kbdBacklightSleepMode: "never" | "ac_and_battery" | "battery_only" | string;
+  kbdBacklightTimeoutMinutes: number;
+  oledPixelRefresh: boolean;
+  oledPixelShift: boolean;
+  oledTaskbarAutohide: boolean;
+  oledTaskbarTransparency: boolean;
+  oledFlickerFreeDimming: number;
+  visualMode: "default" | "vivid" | "manual" | "eyecare" | "ereading" | string;
+  colorGamut: "native" | "srgb" | "dcip3" | "displayp3" | string;
+  tru2lifeEnabled: boolean;
+  targetModeEnabled: boolean;
+  aiCameraMode: "off" | "lighting" | "blur" | "motion_tracking" | string;
+  aiNoiseCancelingMic: string;
+  aiNoiseCancelingSpeaker: boolean;
+  micMuted: boolean;
+  speakerMuted: boolean;
+  audioInputDevice: string;
+  audioOutputDevice: string;
+}
+
+export type MyAsusPatch = Partial<{
+  fnLock: boolean;
+  touchpadEnabled: boolean;
+  kbdBacklightSleepMode: string;
+  kbdBacklightTimeoutMinutes: number;
+  oledPixelRefresh: boolean;
+  oledTaskbarAutohide: boolean;
+  oledTaskbarTransparency: boolean;
+  oledFlickerFreeDimming: number;
+  visualMode: string;
+  colorGamut: string;
+  tru2lifeEnabled: boolean;
+  targetModeEnabled: boolean;
+  aiCameraMode: string;
+  micMuted: boolean;
+  speakerMuted: boolean;
+  audioInputDevice: string;
+  audioOutputDevice: string;
+}>;
 export type WorkloadState = "idle" | "normal" | "heavy" | "gaming";
 export type SamsungMode =
   | "performance"
@@ -27,6 +71,7 @@ export interface AutomationSettings {
   samsungMaxPerformanceTemperature: number;
   ghelperSyncEnabled: boolean;
   autoRefreshRateEnabled: boolean;
+  controlMode?: ControlMode;
 }
 
 export interface GHelperSyncStatus {
@@ -79,6 +124,63 @@ export interface SamsungPerformanceAdvisory {
   createdAt: string;
 }
 
+export interface PcBoostResult {
+  ramBeforePct: number;
+  ramAfterPct: number;
+  ramFreedMb: number;
+  tempCleanedMb: number;
+  tempFilesDeleted: number;
+  trimmedProcesses: number;
+  pcManagerInstalled: boolean;
+  pcManagerRunning: boolean;
+  triggeredBy: string;
+  boostedAt: string;
+  message: string;
+}
+
+export interface HardwareIntelligenceSnapshot {
+  thermalTrend: {
+    trend: "rising_fast" | "rising" | "stable" | "cooling" | "insufficient_data";
+    deltaCPerMin: number | null;
+    minRecentC: number | null;
+    maxRecentC: number | null;
+    sampleCount: number;
+  };
+  throttling: {
+    suspected: boolean;
+    cpuClockMhz: number | null;
+    peakClockMhz: number | null;
+    clockDropPercent: number | null;
+    reason: string;
+  };
+  gpu: {
+    name: string | null;
+    isIntegrated: boolean;
+    dedicatedVramMb: number | null;
+    sharedMemoryTotalMb: number | null;
+    utilizationPercent: number | null;
+    temperatureCelsius: number | null;
+    utilizationStatus: "available" | "unsupported" | "unavailable" | "error";
+    temperatureStatus: "available" | "unsupported" | "unavailable" | "error";
+    source: string;
+  };
+  fanVerification: {
+    commandedMode: FanMode;
+    verifiedMode: FanMode | null;
+    verified: boolean;
+    rpm: number | null;
+    verifiedAt: string | null;
+  };
+  sensors: Array<{
+    id: string;
+    label: string;
+    status: "available" | "unsupported" | "unavailable" | "error";
+    source: string;
+  }>;
+  predictiveInsights: string[];
+  recommendations: string[];
+}
+
 export interface SystemStatus {
   temperatureCelsius: number | null;
   temperatureSource: string;
@@ -97,6 +199,7 @@ export interface SystemStatus {
   batteryPercent: number | null;
   fanMode: FanMode;
   batteryMode: BatteryMode;
+  batteryLimit?: number;
   workloadState: WorkloadState;
   workloadSummary: string;
   heavyAppCount: number;
@@ -107,6 +210,9 @@ export interface SystemStatus {
     title: string;
   } | null;
   isAdmin?: boolean;
+  controlMode?: ControlMode;
+  ghelperLiveConnected?: boolean;
+  myasus?: MyAsusState;
   activeOverrides?: {
     fan: {
       mode: FanMode;
@@ -122,11 +228,14 @@ export interface SystemStatus {
   ghelper?: GHelperSyncStatus;
   display?: DisplayRefreshStatus;
   aiStudioCamera?: AiStudioCameraStatus;
+  pcManager?: PcManagerStatus;
+  lastBoost?: PcBoostResult | null;
   samsungMagician: SamsungMagicianStatus;
   automationEnabled: boolean;
   lastAction: string;
   lastError: string;
   topMemoryProcesses: Array<{ name: string; memoryMb: number }>;
+  hardwareIntel?: HardwareIntelligenceSnapshot;
   updatedAt: string;
 }
 
@@ -164,7 +273,13 @@ export interface ScheduledTask {
   actionArgs: Record<string, unknown>;
   repeat: boolean;
   enabled: boolean;
-  status: "watching" | "waiting_delay" | "completed" | "failed" | "paused";
+  status:
+    | "watching"
+    | "waiting_delay"
+    | "waiting_approval"
+    | "completed"
+    | "failed"
+    | "paused";
   conditionMetAt: string | null;
   executeAt: string | null;
   lastRunAt: string | null;
@@ -242,9 +357,10 @@ export interface PendingApproval {
   risk: "low" | "medium" | "high";
   viaPcManager?: boolean;
   payload: Record<string, unknown>;
-  status: "pending" | "approved" | "rejected" | "failed";
+  status: "pending" | "approved" | "rejected" | "failed" | "expired";
   resultMessage?: string;
   createdAt: string;
+  expiresAt?: string;
   resolvedAt?: string;
 }
 
