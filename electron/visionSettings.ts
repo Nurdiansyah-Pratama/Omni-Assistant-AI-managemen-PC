@@ -125,7 +125,7 @@ const defaults: StoredVisionSettings = {
   groqModel: "llama-3.3-70b-versatile",
   openRouterModel: "openrouter/free",
   huggingFaceModel: "meta-llama/Llama-3.1-8B-Instruct",
-  ollamaModel: "qwen3:4b",
+  ollamaModel: "qwen3.5:4b",
   ollamaBaseUrl: DEFAULT_OLLAMA_BASE_URL,
   ollamaEnabled: true,
   contextAwareChat: true,

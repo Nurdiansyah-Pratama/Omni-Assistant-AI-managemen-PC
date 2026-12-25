@@ -1602,17 +1602,21 @@ fn call_ollama(
     }
 
     let do_stream = stream_ctx.is_some();
-    let body = json!({
+    let mut body = json!({
         "model": model,
         "stream": do_stream,
-        "keep_alive": "10m",
+        "keep_alive": "2m",
         "options": {
             "temperature": 0.25,
             "num_ctx": 4096,
-            "num_predict": if is_thinking_model { 2048 } else { 768 }
+            "num_predict": 768
         },
         "messages": api_msgs
     });
+    // Disable verbose chain-of-thought on local CPU models (qwen3/qwen3.5) for 3-5x faster & cooler responses
+    if is_thinking_model {
+        body["think"] = json!(false);
+    }
 
     let resp = ureq::post(&url)
         .timeout(Duration::from_secs(180))

@@ -101,7 +101,7 @@ impl Default for StoredAiPrefs {
             groq_model: "llama-3.3-70b-versatile".to_string(),
             open_router_model: "openrouter/free".to_string(),
             hugging_face_model: "meta-llama/Llama-3.1-8B-Instruct".to_string(),
-            ollama_model: "qwen3:4b".to_string(),
+            ollama_model: "qwen3.5:4b".to_string(),
             ollama_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
             ollama_enabled: true,
             context_aware_chat: true,

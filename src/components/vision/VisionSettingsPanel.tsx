@@ -90,7 +90,7 @@ const cloudProviderRows: Array<{
   },
 ];
 
-const ollamaPresets = ["qwen2.5:3b", "qwen3:4b", "llama3.2", "gemma3:4b"];
+const ollamaPresets = ["qwen3.5:4b", "qwen3.5:2b", "phi4-mini", "llama3.2:3b"];
 
 export function VisionSettingsPanel({
   settings,
@@ -496,7 +496,7 @@ export function VisionSettingsPanel({
               <input
                 value={ollamaModel}
                 onChange={(e) => setOllamaModel(e.target.value)}
-                placeholder="qwen3:4b"
+                placeholder="qwen3.5:4b"
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-800 outline-none focus:border-emerald-400"
               />
             </label>

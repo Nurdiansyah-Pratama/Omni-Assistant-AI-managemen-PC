@@ -28,7 +28,8 @@
     "tauri:test": "cargo test --manifest-path src-tauri/Cargo.toml",
     "deploy:omni": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target omni -Build",
     "deploy:ghelper": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target ghelper -Build",
-    "deploy:all": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target all -Build"
+    "deploy:all": "powershell -ExecutionPolicy Bypass -File scripts/deploy-latest.ps1 -Target all -Build",
+    "check:local-ai": "powershell -ExecutionPolicy Bypass -File scripts/check-local-ai.ps1"
   },
   "build": {
     "appId": "com.omni.assistant",
