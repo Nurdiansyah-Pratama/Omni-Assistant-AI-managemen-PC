@@ -243,6 +243,9 @@ struct RemoteChatRequest {
 pub fn build_unified_state(engine: &mut OmniEngine, source: &str) -> UnifiedSyncState {
     let disp = crate::hardware::read_display_refresh_info();
     let (_, _, _, _, _, ai_cam_running) = engine.sampler.sample_metrics();
+    let target_running = engine.sampler.has_process_named("asustargetmode");
+    engine.myasus =
+        crate::asus_controls::snapshot_myasus_state_with_target(&engine.myasus, Some(target_running));
     let battery_limit = engine.battery_limit.clamp(40, 100);
     UnifiedSyncState {
         revision: next_revision(),

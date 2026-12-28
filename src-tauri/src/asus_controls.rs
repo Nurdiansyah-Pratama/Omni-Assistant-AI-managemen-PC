@@ -6,11 +6,16 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
 
 use crate::asus_acpi;
+
+static LAST_ASUS_TARGET_MODE_RUNNING: AtomicBool = AtomicBool::new(false);
 
 const CUSTOMIZATION_INI: &str =
     r"C:\ProgramData\ASUS\ASUS System Control Interface\ASUSOptimization\Customization.ini";
@@ -410,18 +415,51 @@ pub fn set_taskbar_transparency(enable: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Picks the newest matching file in a DriverStore-like repository directory
+/// (sorted by newest modified time of the file or its driver package directory)
+/// so driver updates like ASUS System Control Interface v3 3.1.75.0 are always used.
+pub fn find_newest_driverstore_file_in(
+    repo: &Path,
+    dir_prefix: &str,
+    relative_file: &Path,
+) -> Option<PathBuf> {
+    let entries = fs::read_dir(repo).ok()?;
+    let prefix_low = dir_prefix.to_ascii_lowercase();
+    let mut best: Option<(SystemTime, PathBuf)> = None;
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with(&prefix_low) {
+            continue;
+        }
+        let candidate = entry.path().join(relative_file);
+        if !candidate.exists() {
+            continue;
+        }
+        let file_mtime = fs::metadata(&candidate)
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let dir_mtime = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let newest_ts = file_mtime.max(dir_mtime);
+
+        match &best {
+            Some((best_ts, _)) if newest_ts <= *best_ts => {}
+            _ => best = Some((newest_ts, candidate)),
+        }
+    }
+
+    best.map(|(_, path)| path)
+}
+
 pub fn find_oled_screensaver_scr() -> Option<PathBuf> {
     let repo = Path::new(r"C:\Windows\System32\DriverStore\FileRepository");
-    if let Ok(entries) = fs::read_dir(repo) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.starts_with("asusoledcare.inf_") {
-                let candidate = entry.path().join("OLED Care Screensaver.scr");
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
+    if let Some(found) =
+        find_newest_driverstore_file_in(repo, "asusoledcare.inf_", Path::new("OLED Care Screensaver.scr"))
+    {
+        return Some(found);
     }
     let fallback = PathBuf::from(r"C:\Windows\System32\Mystify.scr");
     fallback.exists().then_some(fallback)
@@ -487,18 +525,11 @@ pub fn set_oled_pixel_refresh(enable: bool) -> Result<(), String> {
 
 pub fn find_asus_splendid_exe() -> Option<PathBuf> {
     let repo = Path::new(r"C:\Windows\System32\DriverStore\FileRepository");
-    if let Ok(entries) = fs::read_dir(repo) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.starts_with("asussci2.inf_") {
-                let candidate = entry.path().join("ASUSOptimization").join("AsusSplendid.exe");
-                if candidate.exists() {
-                    return Some(candidate);
-                }
-            }
-        }
-    }
-    None
+    find_newest_driverstore_file_in(
+        repo,
+        "asussci2.inf_",
+        &Path::new("ASUSOptimization").join("AsusSplendid.exe"),
+    )
 }
 
 fn run_splendid_args(args: &[&str]) -> Result<(), String> {
@@ -754,7 +785,49 @@ pub fn set_audio_muted(is_capture: bool, mute: bool) -> Result<(), String> {
  * 6. Snapshot Builder (Reads live Windows + ATKACPI + G-Helper + Customization.ini)
  * ============================================================================ */
 
+pub fn is_asus_target_mode_running() -> bool {
+    let mut sys = System::new_with_specifics(
+        RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
+    );
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    sys.processes().values().any(|proc| {
+        let raw = proc.name().to_string_lossy();
+        let clean = raw
+            .strip_suffix(".exe")
+            .or_else(|| raw.strip_suffix(".EXE"))
+            .unwrap_or(&raw);
+        clean.eq_ignore_ascii_case("asustargetmode")
+    })
+}
+
+pub fn parse_ai_noise_canceling_mic(val: &str, version: Option<&str>) -> &'static str {
+    let v = val.trim();
+    if version.map(|s| s.trim()) == Some("4") {
+        return match v {
+            "0" => "off",
+            "1" | "3" => "basic",
+            "2" | "5" | "6" | "8" => "multi_presenter",
+            "7" => "single_presenter",
+            _ => "single_presenter",
+        };
+    }
+    match v {
+        "0" => "off",
+        "1" => "single_presenter",
+        "2" => "multi_presenter",
+        "3" => "basic",
+        _ => "single_presenter",
+    }
+}
+
 pub fn snapshot_myasus_state(prev: &MyAsusState) -> MyAsusState {
+    snapshot_myasus_state_with_target(prev, None)
+}
+
+pub fn snapshot_myasus_state_with_target(
+    prev: &MyAsusState,
+    asus_target_running: Option<bool>,
+) -> MyAsusState {
     let mut st = prev.clone();
     let ini = parse_ini(CUSTOMIZATION_INI);
 
@@ -767,6 +840,15 @@ pub fn snapshot_myasus_state(prev: &MyAsusState) -> MyAsusState {
     st.oled_pixel_refresh = read_oled_pixel_refresh();
     st.oled_pixel_shift = true;
     st.ai_camera_mode = read_ai_camera_mode();
+
+    let target_running = asus_target_running.unwrap_or_else(is_asus_target_mode_running);
+    let was_target_running = LAST_ASUS_TARGET_MODE_RUNNING.swap(target_running, Ordering::Relaxed);
+    if target_running {
+        st.target_mode_enabled = true;
+    } else if was_target_running {
+        st.target_mode_enabled = false;
+    }
+
     if let Some(m) = read_audio_muted(true) {
         st.mic_muted = m;
     }
@@ -774,16 +856,11 @@ pub fn snapshot_myasus_state(prev: &MyAsusState) -> MyAsusState {
         st.speaker_muted = m;
     }
 
-    // Mirror proprietary Realtek/ASUS Noise-Canceling state from Customization.ini
+    // Mirror proprietary Realtek/ASUS Noise-Canceling state from Customization.ini (v3 & MyASUS v4)
     if let Some(v) = ini_val(&ini, "AINoiseCancelingMicrophone", "value") {
-        st.ai_noise_canceling_mic = match v.as_str() {
-            "0" => "off",
-            "1" => "single_presenter",
-            "2" => "multi_presenter",
-            "3" => "basic",
-            _ => "single_presenter",
-        }
-        .to_string();
+        let ver = ini_val(&ini, "AINoiseCancelingMicrophone", "version");
+        st.ai_noise_canceling_mic =
+            parse_ai_noise_canceling_mic(&v, ver.as_deref()).to_string();
     }
     if let Some(v) = ini_val(&ini, "AINoiseCancelingSpeaker", "value") {
         st.ai_noise_canceling_speaker = v != "0";
@@ -980,4 +1057,50 @@ pub fn apply_myasus_patch(
     }
 
     actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_driverstore_picks_newest_folder() {
+        let base = std::env::temp_dir().join(format!(
+            "omni_driverstore_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let old_dir = base.join("asussci2.inf_amd64_01a_old").join("ASUSOptimization");
+        let new_dir = base.join("asussci2.inf_amd64_9dc_new").join("ASUSOptimization");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(old_dir.join("AsusSplendid.exe"), b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        fs::create_dir_all(&new_dir).unwrap();
+        fs::write(new_dir.join("AsusSplendid.exe"), b"new").unwrap();
+
+        let picked = find_newest_driverstore_file_in(
+            &base,
+            "asussci2.inf_",
+            &Path::new("ASUSOptimization").join("AsusSplendid.exe"),
+        )
+        .expect("should resolve newest AsusSplendid.exe");
+
+        assert!(
+            picked.to_string_lossy().contains("asussci2.inf_amd64_9dc_new"),
+            "expected newest DriverStore package, got: {}",
+            picked.display()
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn verify_ai_noise_canceling_mic_v4_and_legacy_mapping() {
+        assert_eq!(parse_ai_noise_canceling_mic("0", Some("4")), "off");
+        assert_eq!(parse_ai_noise_canceling_mic("7", Some("4")), "single_presenter");
+        assert_eq!(parse_ai_noise_canceling_mic("6", Some("4")), "multi_presenter");
+        assert_eq!(parse_ai_noise_canceling_mic("1", Some("4")), "basic");
+        assert_eq!(parse_ai_noise_canceling_mic("1", None), "single_presenter");
+        assert_eq!(parse_ai_noise_canceling_mic("2", None), "multi_presenter");
+        assert_eq!(parse_ai_noise_canceling_mic("3", None), "basic");
+    }
 }

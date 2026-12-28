@@ -200,6 +200,17 @@ impl HardwareSampler {
         )
     }
 
+    pub fn has_process_named(&self, target_lower: &str) -> bool {
+        self.sys.processes().values().any(|proc| {
+            let raw_name = proc.name().to_string_lossy();
+            let clean = raw_name
+                .strip_suffix(".exe")
+                .or_else(|| raw_name.strip_suffix(".EXE"))
+                .unwrap_or(&raw_name);
+            clean.eq_ignore_ascii_case(target_lower)
+        })
+    }
+
     pub fn sample_volumes(&mut self) -> Vec<VolumeSpaceItem> {
         self.disks.refresh(true);
         self.disks

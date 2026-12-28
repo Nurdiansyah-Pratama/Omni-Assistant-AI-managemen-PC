@@ -907,7 +907,9 @@ impl OmniEngine {
             );
 
         let now = Instant::now();
-        self.myasus = asus_controls::snapshot_myasus_state(&self.myasus);
+        let target_running = self.sampler.has_process_named("asustargetmode");
+        self.myasus =
+            asus_controls::snapshot_myasus_state_with_target(&self.myasus, Some(target_running));
         if ghelper_running
             && self
                 .last_ghelper_ping_at
