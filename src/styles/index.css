@@ -972,12 +972,389 @@ button {
   }
 }
 
+/* ==========================================================================
+   MUSIC DANCE MODE (All 5 Characters · GPU-Composited · Beat-Responsive)
+   ========================================================================== */
+
+.omni-float.omni-robot-dancing {
+  animation: omni-dance-float calc(0.96s / var(--dance-speed, 1)) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.omni-robot-dancing .omni-robot-shadow {
+  animation: omni-dance-shadow calc(0.48s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-head {
+  animation: omni-dance-head calc(0.96s / var(--dance-speed, 1)) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.omni-robot-dancing .omni-robot-body {
+  animation: omni-dance-body calc(0.48s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-arm-left {
+  animation: omni-dance-arm-left calc(0.96s / var(--dance-speed, 1)) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.omni-robot-dancing .omni-hand-left {
+  animation: omni-dance-hand-left calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-arm-right {
+  animation: omni-dance-arm-right calc(0.96s / var(--dance-speed, 1)) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.omni-robot-dancing .omni-hand-right {
+  animation: omni-dance-hand-right calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-leg-left {
+  animation: omni-dance-leg-left calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-leg-right {
+  animation: omni-dance-leg-right calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-foot-left {
+  animation: omni-dance-foot-left calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-foot-right {
+  animation: omni-dance-foot-right calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-eyes {
+  animation: omni-dance-eyes calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-core {
+  animation: omni-core-glow calc(0.48s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-core-aura {
+  animation: omni-core-aura-spin calc(2.4s / var(--dance-speed, 1)) linear infinite;
+}
+
+.omni-robot-dancing .omni-robot-chest-lights {
+  animation: omni-chest-equalizer calc(0.48s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-forehead {
+  animation: omni-forehead-glow calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-antenna-left {
+  animation: omni-antenna-spring-left calc(0.48s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-robot-antenna-right {
+  animation: omni-antenna-spring-right calc(0.48s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-neko-tail {
+  animation: omni-neko-tail-sway calc(0.55s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-robot-dancing .omni-sprite-halo {
+  animation: omni-dance-halo calc(0.96s / var(--dance-speed, 1)) ease-in-out infinite;
+}
+
+.omni-dance-aura {
+  animation: omni-dance-aura-pulse 0.96s ease-in-out infinite;
+}
+
+/* Floating SVG Music Notes */
+.omni-music-note {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.omni-music-note-1 {
+  animation: omni-note-rise-left calc(1.9s / var(--dance-speed, 1)) ease-out infinite;
+}
+
+.omni-music-note-2 {
+  animation: omni-note-rise-right calc(2.2s / var(--dance-speed, 1)) ease-out 0.45s infinite;
+}
+
+.omni-music-note-3 {
+  animation: omni-note-rise-mid calc(1.75s / var(--dance-speed, 1)) ease-out 0.9s infinite;
+}
+
+/* Mini 3-Bar Equalizer in Bottom Now-Playing Pill */
+.omni-eq-mini {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.omni-eq-bar {
+  width: 2.5px;
+  border-radius: 999px;
+  background: #22d3ee;
+  transform-origin: bottom center;
+}
+
+.omni-eq-bar-1 {
+  height: 10px;
+  animation: omni-eq-pulse 0.55s ease-in-out infinite;
+}
+
+.omni-eq-bar-2 {
+  height: 11px;
+  animation: omni-eq-pulse 0.48s ease-in-out 0.16s infinite;
+}
+
+.omni-eq-bar-3 {
+  height: 9px;
+  animation: omni-eq-pulse 0.62s ease-in-out 0.3s infinite;
+}
+
+@keyframes omni-dance-float {
+  0%,
+  100% {
+    transform: translate(0, 0) rotate(-3.5deg) scale(1, 0.97);
+  }
+  25% {
+    transform: translate(-4px, -11px) rotate(1deg) scale(1.02, 1.03);
+  }
+  50% {
+    transform: translate(0, -1px) rotate(3.5deg) scale(1, 0.97);
+  }
+  75% {
+    transform: translate(4px, -11px) rotate(-1deg) scale(1.02, 1.03);
+  }
+}
+
+@keyframes omni-dance-shadow {
+  0%,
+  100% {
+    opacity: 0.44;
+    transform: scale(1.06, 0.92);
+  }
+  50% {
+    opacity: 0.2;
+    transform: scale(0.76, 0.72);
+  }
+}
+
+@keyframes omni-dance-head {
+  0%,
+  100% {
+    transform: rotate(-7.5deg) translateY(2px);
+  }
+  25% {
+    transform: rotate(0deg) translateY(-3px);
+  }
+  50% {
+    transform: rotate(7.5deg) translateY(2px);
+  }
+  75% {
+    transform: rotate(0deg) translateY(-3px);
+  }
+}
+
+@keyframes omni-dance-body {
+  0%,
+  100% {
+    transform: scale(1.03, 0.96) translateY(1.5px);
+  }
+  50% {
+    transform: scale(0.98, 1.03) translateY(-2px);
+  }
+}
+
+@keyframes omni-dance-arm-left {
+  0%,
+  100% {
+    transform: rotate(38deg) translateY(-3px);
+  }
+  25% {
+    transform: rotate(10deg) translateY(0);
+  }
+  50% {
+    transform: rotate(-18deg) translateY(2px);
+  }
+  75% {
+    transform: rotate(14deg) translateY(-1px);
+  }
+}
+
+@keyframes omni-dance-hand-left {
+  0%,
+  100% {
+    transform: rotate(-18deg) scale(1.06);
+  }
+  50% {
+    transform: rotate(16deg) scale(0.98);
+  }
+}
+
+@keyframes omni-dance-arm-right {
+  0%,
+  100% {
+    transform: rotate(18deg) translateY(2px);
+  }
+  25% {
+    transform: rotate(-14deg) translateY(-1px);
+  }
+  50% {
+    transform: rotate(-38deg) translateY(-3px);
+  }
+  75% {
+    transform: rotate(-10deg) translateY(0);
+  }
+}
+
+@keyframes omni-dance-hand-right {
+  0%,
+  100% {
+    transform: rotate(-16deg) scale(0.98);
+  }
+  50% {
+    transform: rotate(18deg) scale(1.06);
+  }
+}
+
+@keyframes omni-dance-leg-left {
+  0%,
+  100% {
+    transform: rotate(-6deg) translateY(-3px);
+  }
+  50% {
+    transform: rotate(4deg) translateY(1px);
+  }
+}
+
+@keyframes omni-dance-leg-right {
+  0%,
+  100% {
+    transform: rotate(-4deg) translateY(1px);
+  }
+  50% {
+    transform: rotate(6deg) translateY(-3px);
+  }
+}
+
+@keyframes omni-dance-foot-left {
+  0%,
+  100% {
+    transform: rotate(8deg) translateY(-2px);
+  }
+  50% {
+    transform: rotate(-3deg) translateY(0);
+  }
+}
+
+@keyframes omni-dance-foot-right {
+  0%,
+  100% {
+    transform: rotate(3deg) translateY(0);
+  }
+  50% {
+    transform: rotate(-8deg) translateY(-2px);
+  }
+}
+
+@keyframes omni-dance-eyes {
+  0%,
+  100% {
+    transform: scale(1.05, 0.86) translateY(-0.5px);
+  }
+  25%,
+  75% {
+    transform: scale(1.08, 1.04) translateY(-1px);
+  }
+  50% {
+    transform: scale(1.05, 0.86) translateY(-0.5px);
+  }
+}
+
+@keyframes omni-dance-halo {
+  0%,
+  100% {
+    transform: translateY(-2px) rotate(-6deg) scale(1.04);
+  }
+  50% {
+    transform: translateY(-7px) rotate(6deg) scale(1.08);
+  }
+}
+
+@keyframes omni-dance-aura-pulse {
+  0%,
+  100% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.14);
+    opacity: 0.9;
+  }
+}
+
+@keyframes omni-note-rise-left {
+  0% {
+    opacity: 0;
+    transform: translate(6px, 12px) scale(0.6) rotate(-14deg);
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-10px, -24px) scale(1.05) rotate(12deg);
+  }
+}
+
+@keyframes omni-note-rise-right {
+  0% {
+    opacity: 0;
+    transform: translate(-6px, 14px) scale(0.6) rotate(12deg);
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(10px, -26px) scale(1.05) rotate(-12deg);
+  }
+}
+
+@keyframes omni-note-rise-mid {
+  0% {
+    opacity: 0;
+    transform: translate(-4px, 10px) scale(0.65) rotate(-10deg);
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(10px, -20px) scale(1) rotate(14deg);
+  }
+}
+
+@keyframes omni-eq-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
 /* Accessibility: Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
   .omni-float,
   .omni-robot-animated *,
   .omni-character-button:hover .omni-float,
   .omni-character-button:active .omni-float,
+  .omni-dance-aura,
+  .omni-eq-bar,
   .omni-speech-bubble {
     animation: none !important;
     transition: none !important;

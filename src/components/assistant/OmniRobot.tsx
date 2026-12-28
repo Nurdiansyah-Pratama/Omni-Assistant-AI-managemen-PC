@@ -1,4 +1,4 @@
-import { memo, useId } from "react";
+import { memo, useId, type CSSProperties } from "react";
 import type { AssistantTheme } from "../../types/assistantTheme";
 import type { AssistantCharacterId } from "../../config/assistantCharacters";
 
@@ -25,7 +25,8 @@ interface OmniRobotProps {
   characterId?: AssistantCharacterId;
   className?: string;
   animated?: boolean;
-  activity?: "idle" | "thinking";
+  activity?: "idle" | "thinking" | "dancing";
+  danceTempo?: number;
 }
 
 function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
@@ -1131,6 +1132,7 @@ function OmniRobotComponent({
   className = "",
   animated = false,
   activity = "idle",
+  danceTempo = 1,
 }: OmniRobotProps) {
   const rawId = useId();
   const safeId = rawId.replace(/:/g, "");
@@ -1149,12 +1151,18 @@ function OmniRobotComponent({
   const animationClass = animated
     ? `omni-robot-animated omni-robot-${activity}`
     : "";
+  const clampedTempo = Math.min(1.4, Math.max(0.8, danceTempo));
+  const svgStyle =
+    animated && activity === "dancing"
+      ? ({ "--dance-speed": String(clampedTempo) } as CSSProperties)
+      : undefined;
 
   return (
     <svg
       viewBox="0 0 180 250"
       role="img"
       aria-label={`Karakter ${characterId} dengan warna ${theme.label}`}
+      style={svgStyle}
       className={`${themeClass} ${animationClass} ${className}`.trim()}
     >
       <defs>
@@ -1211,6 +1219,50 @@ function OmniRobotComponent({
         <HoloSpriteCharacter ids={ids} />
       ) : (
         <OmniClassicCharacter ids={ids} />
+      )}
+
+      {/* Floating Neon Music Notes (shown smoothly only during Music Dance Mode) */}
+      {animated && activity === "dancing" && (
+        <g className="omni-music-notes" aria-hidden="true">
+          {/* Left Eighth Note */}
+          <g className="omni-music-note omni-music-note-1">
+            <path
+              d="M21 56 V36 L31 32 V40 L24 42.5 V56"
+              fill="none"
+              stroke="var(--robot-glow)"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <ellipse cx="18.5" cy="57" rx="4.5" ry="3.2" transform="rotate(-18 18.5 57)" fill="var(--robot-glow)" />
+          </g>
+          {/* Top-Right Beamed Double Note */}
+          <g className="omni-music-note omni-music-note-2">
+            <path
+              d="M150 48 V29 L164 25 V44"
+              fill="none"
+              stroke="var(--robot-glow)"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <line x1="150" y1="34" x2="164" y2="30" stroke="var(--robot-accent)" strokeWidth="2.6" />
+            <ellipse cx="147.5" cy="49" rx="4.2" ry="3" transform="rotate(-18 147.5 49)" fill="var(--robot-glow)" />
+            <ellipse cx="161.5" cy="45" rx="4.2" ry="3" transform="rotate(-18 161.5 45)" fill="var(--robot-accent)" />
+          </g>
+          {/* Mid-Right Accent Note */}
+          <g className="omni-music-note omni-music-note-3">
+            <path
+              d="M158 98 V81 L167 78"
+              fill="none"
+              stroke="var(--robot-accent)"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <ellipse cx="155.5" cy="99" rx="4" ry="2.8" transform="rotate(-18 155.5 99)" fill="var(--robot-glow)" />
+          </g>
+        </g>
       )}
     </svg>
   );

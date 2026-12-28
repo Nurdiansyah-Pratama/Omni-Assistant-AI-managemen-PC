@@ -1,6 +1,7 @@
 import { memo } from "react";
 import type { AssistantTheme } from "../../types/assistantTheme";
 import type { AssistantCharacterId } from "../../config/assistantCharacters";
+import type { MediaDanceState } from "../../types/mediaDance";
 import { AssistantSpeechBubble } from "./AssistantSpeechBubble";
 import { OmniRobot } from "./OmniRobot";
 
@@ -20,6 +21,7 @@ interface AssistantCharacterProps {
   message: string;
   isAnalyzing: boolean;
   onAnalyzeScreen: () => void;
+  mediaDance: MediaDanceState;
 }
 
 function AssistantCharacterComponent({
@@ -30,7 +32,15 @@ function AssistantCharacterComponent({
   message,
   isAnalyzing,
   onAnalyzeScreen,
+  mediaDance,
 }: AssistantCharacterProps) {
+  const isDancing = !isAnalyzing && mediaDance.enabled && mediaDance.dancing;
+  const activity = isAnalyzing ? "thinking" : isDancing ? "dancing" : "idle";
+  const nowPlayingLabel = mediaDance.title.trim() || "Joget Musik";
+  const nowPlayingTooltip = isDancing
+    ? `🎵 ${nowPlayingLabel}${mediaDance.artist ? ` — ${mediaDance.artist}` : ""}${mediaDance.sourceApp ? ` (${mediaDance.sourceApp})` : ""} · Klik untuk buka ${characterName}`
+    : `Buka ${characterName} Assistant`;
+
   return (
     <div className="flex h-full w-full flex-col p-1 select-none">
       <div
@@ -48,25 +58,38 @@ function AssistantCharacterComponent({
         <button
           type="button"
           onClick={onClick}
+          title={nowPlayingTooltip}
           className="no-drag omni-character-button group flex h-full min-w-0 flex-1 flex-col items-center justify-end rounded-3xl focus:outline-none focus-visible:ring-4 focus-visible:ring-cyan-300"
-          aria-label={`Buka ${characterName} Assistant`}
+          aria-label={nowPlayingTooltip}
         >
           <span className="relative flex min-h-0 flex-1 items-end justify-center">
             <span
-              className={`pointer-events-none absolute bottom-1 h-28 w-28 rounded-full opacity-55 transition-colors duration-500 ${
-                glowClassByThemeId[theme.id] ?? "omni-character-glow-blue"
-              }`}
+              className={`pointer-events-none absolute bottom-1 h-28 w-28 rounded-full transition-colors duration-500 ${
+                isDancing ? "omni-dance-aura opacity-80" : "opacity-55"
+              } ${glowClassByThemeId[theme.id] ?? "omni-character-glow-blue"}`}
             />
             <OmniRobot
               theme={theme}
               characterId={characterId}
               animated
-              activity={isAnalyzing ? "thinking" : "idle"}
+              activity={activity}
+              danceTempo={mediaDance.tempoScale}
               className="omni-float relative h-[135px] w-auto origin-bottom transition-transform duration-200"
             />
           </span>
-          <span className="mb-1 rounded-full bg-slate-950/90 px-3 py-1 text-[11px] font-medium text-white shadow-lg transition-all duration-200 group-hover:bg-slate-900 group-hover:shadow-cyan-500/20 group-hover:shadow-md">
-            Tanya {characterName}
+          <span className="mb-1 flex max-w-[152px] items-center gap-1.5 rounded-full bg-slate-950/90 px-3 py-1 text-[11px] font-medium text-white shadow-lg transition-all duration-200 group-hover:bg-slate-900 group-hover:shadow-cyan-500/20 group-hover:shadow-md">
+            {isDancing ? (
+              <>
+                <span className="omni-eq-mini" aria-hidden="true">
+                  <span className="omni-eq-bar omni-eq-bar-1" />
+                  <span className="omni-eq-bar omni-eq-bar-2" />
+                  <span className="omni-eq-bar omni-eq-bar-3" />
+                </span>
+                <span className="truncate">{nowPlayingLabel}</span>
+              </>
+            ) : (
+              <span>Tanya {characterName}</span>
+            )}
           </span>
         </button>
       </div>

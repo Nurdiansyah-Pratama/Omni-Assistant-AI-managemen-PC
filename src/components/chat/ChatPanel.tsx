@@ -44,6 +44,7 @@ import type {
   SystemStatus,
 } from "../../types/systemControl";
 import type { SafetySettings, DashboardSnapshot } from "../../types/dashboard";
+import type { MediaDanceState } from "../../types/mediaDance";
 
 interface ChatPanelProps {
   messages: ChatMessage[];
@@ -63,6 +64,8 @@ interface ChatPanelProps {
   selectedCharacterId: AssistantCharacterId;
   characterName: string;
   onSelectCharacter: (characterId: AssistantCharacterId) => void;
+  mediaDance: MediaDanceState;
+  onToggleMusicDance: (enabled: boolean) => void;
   visionSettings: VisionSettings;
   isVisionConfigured: boolean;
   isAnalyzingScreen: boolean;
@@ -117,6 +120,8 @@ export function ChatPanel({
   selectedCharacterId,
   characterName,
   onSelectCharacter,
+  mediaDance,
+  onToggleMusicDance,
   visionSettings,
   isVisionConfigured,
   isAnalyzingScreen,
@@ -217,6 +222,8 @@ export function ChatPanel({
             theme={theme}
             selectedThemeId={selectedThemeId}
             onSelectTheme={onSelectTheme}
+            mediaDance={mediaDance}
+            onToggleMusicDance={onToggleMusicDance}
             onClose={() => setShowCharacterPicker(false)}
           />
         )}

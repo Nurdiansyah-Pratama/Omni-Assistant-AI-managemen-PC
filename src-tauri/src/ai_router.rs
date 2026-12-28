@@ -1192,6 +1192,119 @@ fn try_direct_local_command(
         return Some((format!("Siap! {out}"), vec![act]));
     }
 
+    // Music Dance Mode (0ms direct control & now-playing status)
+    if low.contains("mode joget")
+        || low.contains("joget")
+        || low.contains("dance mode")
+        || low.contains("animasi musik")
+    {
+        let turn_off = low.contains("mati")
+            || low.contains("stop")
+            || low.contains("berhenti")
+            || low.contains("jangan")
+            || low.contains("nonaktif")
+            || low.contains("off")
+            || low.contains("disable");
+        let turn_on = low.contains("nyala")
+            || low.contains("aktif")
+            || low.contains("hidup")
+            || low.contains("on")
+            || low.contains("enable")
+            || low.contains("mulai");
+
+        if turn_off && !turn_on {
+            let _ = crate::media_dance::global().set_enabled(false);
+            let msg = "Siap! Mode joget musik otomatis dimatikan. Karakter Omni sekarang tetap tenang saat kamu memutar lagu.".to_string();
+            return Some((
+                msg.clone(),
+                vec![ExecutedToolAction {
+                    tool: "set_music_dance_enabled".to_string(),
+                    summary: "Mode joget musik dimatikan".to_string(),
+                    ok: true,
+                }],
+            ));
+        }
+        if turn_on {
+            let st = crate::media_dance::global().set_enabled(true);
+            let extra = if st.playing && !st.title.is_empty() {
+                format!(" Sekarang terdeteksi **{}** ({}).", st.title, st.source_app)
+            } else {
+                String::new()
+            };
+            return Some((
+                format!("Siap! Mode joget musik otomatis aktif 🎵 — karakter akan ikut joget saat kamu memutar lagu di Spotify, YouTube, atau pemutar musik web.{extra}"),
+                vec![ExecutedToolAction {
+                    tool: "set_music_dance_enabled".to_string(),
+                    summary: "Mode joget musik diaktifkan".to_string(),
+                    ok: true,
+                }],
+            ));
+        }
+
+        let st = crate::media_dance::global().get_state();
+        let status_msg = if !st.enabled {
+            "Mode joget musik saat ini **OFF**. Ketik *\"nyalakan mode joget\"* untuk mengaktifkannya."
+                .to_string()
+        } else if st.dancing && !st.title.is_empty() {
+            format!(
+                "Mode joget musik **ON** dan sedang joget mengikuti **{}**{} ({}) 🎵",
+                st.title,
+                if st.artist.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — {}", st.artist)
+                },
+                st.source_app
+            )
+        } else {
+            "Mode joget musik **ON** (siap joget otomatis begitu kamu memutar lagu di Spotify, YouTube, atau pemutar musik lain)."
+                .to_string()
+        };
+        return Some((
+            status_msg.clone(),
+            vec![ExecutedToolAction {
+                tool: "get_media_dance_state".to_string(),
+                summary: status_msg,
+                ok: true,
+            }],
+        ));
+    }
+
+    if (low.contains("lagu apa") || low.contains("musik apa") || low.contains("now playing"))
+        && (low.contains("putar") || low.contains("main") || low.contains("diputar") || low.contains("playing"))
+    {
+        let st = crate::media_dance::global().get_state();
+        if st.playing && !st.title.is_empty() {
+            let by = if st.artist.is_empty() {
+                String::new()
+            } else {
+                format!(" oleh **{}**", st.artist)
+            };
+            let msg = format!(
+                "🎵 Sedang diputar: **{}**{by} di **{}**.",
+                st.title, st.source_app
+            );
+            return Some((
+                msg.clone(),
+                vec![ExecutedToolAction {
+                    tool: "get_media_dance_state".to_string(),
+                    summary: msg,
+                    ok: true,
+                }],
+            ));
+        }
+        let msg = "Saat ini belum ada pemutar lagu aktif yang terdeteksi di Windows Media Session."
+            .to_string();
+        return Some((
+            msg.clone(),
+            vec![ExecutedToolAction {
+                tool: "get_media_dance_state".to_string(),
+                summary: msg,
+                ok: true,
+            }],
+        ));
+    }
+
     // Target Mode
     if low.contains("target mode") || low.contains("targetmode") {
         let off = low.contains("mati") || low.contains("off") || low.contains("nonaktif");

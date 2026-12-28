@@ -37,6 +37,7 @@ import type {
   DashboardSnapshot,
   SafetySettings,
 } from "./types/dashboard";
+import type { MediaDanceState } from "./types/mediaDance";
 
 export interface QuickActionEvent {
   type: "toggle-chat" | "open-chat" | "analyze-screen" | "clipboard-ask";
@@ -192,6 +193,11 @@ declare global {
       getStartupStatus: () => Promise<StartupAppStatus>;
       setStartupEnabled: (enabled: boolean) => Promise<StartupAppStatus>;
       openStartupSettings: () => Promise<void>;
+      getMediaDanceState?: () => Promise<MediaDanceState>;
+      setMusicDanceEnabled?: (enabled: boolean) => Promise<MediaDanceState>;
+      onMediaDanceChanged?: (
+        callback: (state: MediaDanceState) => void,
+      ) => () => void;
     };
   }
 }

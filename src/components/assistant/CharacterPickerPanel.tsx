@@ -4,6 +4,7 @@ import {
 } from "../../config/assistantCharacters";
 import { assistantThemes } from "../../config/assistantThemes";
 import type { AssistantTheme } from "../../types/assistantTheme";
+import type { MediaDanceState } from "../../types/mediaDance";
 import { OmniRobot } from "./OmniRobot";
 
 interface CharacterPickerPanelProps {
@@ -12,6 +13,8 @@ interface CharacterPickerPanelProps {
   theme: AssistantTheme;
   selectedThemeId: string;
   onSelectTheme: (themeId: string) => void;
+  mediaDance: MediaDanceState;
+  onToggleMusicDance: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -21,6 +24,8 @@ export function CharacterPickerPanel({
   theme,
   selectedThemeId,
   onSelectTheme,
+  mediaDance,
+  onToggleMusicDance,
   onClose,
 }: CharacterPickerPanelProps) {
   return (
@@ -64,6 +69,12 @@ export function CharacterPickerPanel({
                   theme={theme}
                   characterId={item.id}
                   animated={isSelected}
+                  activity={
+                    isSelected && mediaDance.enabled && mediaDance.dancing
+                      ? "dancing"
+                      : "idle"
+                  }
+                  danceTempo={mediaDance.tempoScale}
                   className="h-[72px] w-auto transition-transform duration-200 group-hover:scale-105"
                 />
               </div>
@@ -107,6 +118,33 @@ export function CharacterPickerPanel({
             );
           })}
         </div>
+      </div>
+
+      {/* Music Dance Mode Toggle */}
+      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold text-slate-800">
+            🎵 Mode Joget Musik Otomatis
+          </p>
+          <p className="truncate text-[10px] text-slate-500">
+            {mediaDance.enabled && mediaDance.dancing && mediaDance.title
+              ? `Joget: ${mediaDance.title}${mediaDance.sourceApp ? ` (${mediaDance.sourceApp})` : ""}`
+              : "Otomatis joget saat putar lagu di Spotify, YouTube, atau web player."}
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={mediaDance.enabled}
+          onClick={() => onToggleMusicDance(!mediaDance.enabled)}
+          className={`shrink-0 rounded-full px-3 py-1 text-[10px] font-semibold transition ${
+            mediaDance.enabled
+              ? "bg-emerald-600 text-white shadow-sm hover:bg-emerald-700"
+              : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+          }`}
+        >
+          {mediaDance.enabled ? "ON" : "OFF"}
+        </button>
       </div>
     </section>
   );

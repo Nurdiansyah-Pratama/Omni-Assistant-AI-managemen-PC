@@ -10,6 +10,7 @@ mod hotkeys;
 mod ipc_bridge;
 mod laptop_care;
 mod mcp_bridge;
+mod media_dance;
 mod scheduler;
 mod security_core;
 mod settings;
@@ -284,6 +285,16 @@ fn open_pc_manager() -> Result<String, String> {
 #[tauri::command]
 fn open_custom_tool(tool_id: String) -> Result<String, String> {
     hardware::open_custom_tool_native(&tool_id)
+}
+
+#[tauri::command]
+fn get_media_dance_state() -> media_dance::MediaDanceState {
+    media_dance::global().get_state()
+}
+
+#[tauri::command]
+fn set_music_dance_enabled(enabled: bool) -> media_dance::MediaDanceState {
+    media_dance::global().set_enabled(enabled)
 }
 
 #[tauri::command]
@@ -1104,6 +1115,9 @@ fn main() {
             // Start native Win32 Global Hotkeys (Ctrl+Shift+Space, Ctrl+Shift+S, Ctrl+Shift+V)
             hotkeys::start_global_hotkeys(app.handle().clone());
 
+            // Start ultra-lightweight native Windows Music Dance detector (SMTC + WASAPI peak)
+            media_dance::global().start_monitor(app.handle().clone());
+
             // Start zero-dependency local 2-way live sync IPC bridge (127.0.0.1:38421 <-> G-Helper 38422 + PhoneBox Voice)
             ipc_bridge::start_ipc_server(
                 AiRuntimeContext {
@@ -1276,6 +1290,8 @@ fn main() {
             run_pc_boost,
             open_pc_manager,
             open_custom_tool,
+            get_media_dance_state,
+            set_music_dance_enabled,
             mcp_list_tools,
             mcp_call_tool,
             restore_auto_control,

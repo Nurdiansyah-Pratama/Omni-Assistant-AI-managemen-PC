@@ -9,6 +9,7 @@ import type { VisionMode } from "./types/vision";
 import type { PendingApproval } from "./types/systemControl";
 import { useSystemControl } from "./hooks/useSystemControl";
 import { useDashboard } from "./hooks/useDashboard";
+import { useMusicDance } from "./hooks/useMusicDance";
 
 const ChatPanel = lazy(() =>
   import("./components/chat/ChatPanel").then((m) => ({ default: m.ChatPanel })),
@@ -26,6 +27,7 @@ export function App() {
   const visionSettings = useVisionSettings();
   const systemControl = useSystemControl(isChatOpen);
   const dashboard = useDashboard(isChatOpen);
+  const { mediaDance, setDanceEnabled } = useMusicDance();
   const lastSystemNotificationId = useRef<string | null>(null);
   const isChatOpenRef = useRef(isChatOpen);
   isChatOpenRef.current = isChatOpen;
@@ -202,6 +204,8 @@ export function App() {
           selectedCharacterId={assistantCharacter.characterId}
           characterName={assistantCharacter.character.name}
           onSelectCharacter={assistantCharacter.selectCharacter}
+          mediaDance={mediaDance}
+          onToggleMusicDance={setDanceEnabled}
           visionSettings={visionSettings.settings}
           isVisionConfigured={visionSettings.isConfigured}
           isAnalyzingScreen={assistantTips.isAnalyzing}
@@ -243,6 +247,7 @@ export function App() {
           message={assistantTips.message}
           isAnalyzing={assistantTips.isAnalyzing}
           onAnalyzeScreen={analyzeScreen}
+          mediaDance={mediaDance}
         />
       )}
     </main>

@@ -34,6 +34,7 @@ import type {
   VisionSettings,
   VisionSettingsInput,
 } from "./types/vision";
+import type { MediaDanceState } from "./types/mediaDance";
 
 function createTauriEventSub<T>(eventName: string, callback: (payload: T) => void) {
   let unlistenFn: (() => void) | null = null;
@@ -185,6 +186,11 @@ export function installTauriBridgeIfNeeded() {
     setStartupEnabled: (enabled: boolean) =>
       invoke<StartupAppStatus>("set_startup_enabled", { enabled }),
     openStartupSettings: () => invoke<void>("open_startup_settings"),
+    getMediaDanceState: () => invoke<MediaDanceState>("get_media_dance_state"),
+    setMusicDanceEnabled: (enabled: boolean) =>
+      invoke<MediaDanceState>("set_music_dance_enabled", { enabled }),
+    onMediaDanceChanged: (callback: (state: MediaDanceState) => void) =>
+      createTauriEventSub<MediaDanceState>("assistant:media-dance", callback),
     getTaskManagerSnapshot: () =>
       invoke<TaskManagerSnapshot>("get_task_manager_snapshot"),
     listInstalledApps: (query?: string) =>
