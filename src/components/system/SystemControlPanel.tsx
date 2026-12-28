@@ -1412,7 +1412,7 @@ export function SystemControlPanel({
               Fan adaptif otomatis
             </span>
             <span className="block text-[10px] text-slate-500">
-              Menyesuaikan Performance saat panas, main game, atau banyak app berat; kembali Standard saat normal.
+              Otomatis 3 tingkat: Whisper saat dingin &amp; ringan, Standard saat normal, dan Performance saat panas atau beban berat.
             </span>
           </span>
           <input

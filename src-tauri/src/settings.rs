@@ -226,6 +226,7 @@ pub struct OmniEngine {
     pub last_mem_cleanup_at: Option<Instant>,
     pub heavy_streak: u32,
     pub calm_streak: u32,
+    pub quiet_streak: u32,
     pub last_action: String,
     pub last_error: String,
     pub awake_enabled: bool,
@@ -281,6 +282,7 @@ impl OmniEngine {
             last_mem_cleanup_at: None,
             heavy_streak: 0,
             calm_streak: 0,
+            quiet_streak: 0,
             last_action: "Omni Assistant Rust Core aktif (ATKACPI + Live Sync G-Helper + MyASUS Native)."
                 .to_string(),
             last_error: String::new(),
@@ -922,37 +924,46 @@ impl OmniEngine {
             self.settings.heavy_load_app_threshold as usize,
         );
 
+        let quiet_enter_temp = ((self.settings.normal_temperature as f32) - 14.0).clamp(48.0, 58.0);
         if workload_state == "gaming" || workload_state == "heavy" {
             self.heavy_streak += 1;
             self.calm_streak = 0;
+            self.quiet_streak = 0;
         } else {
             self.calm_streak += 1;
             self.heavy_streak = 0;
+            if cpu_load <= 22.0 && temp_c.is_some_and(|t| t <= quiet_enter_temp) {
+                self.quiet_streak = self.quiet_streak.saturating_add(1);
+            } else {
+                self.quiet_streak = 0;
+            }
         }
 
-        let fan_cooldown_ok = self
+        let secs_since_change = self
             .last_fan_change_at
-            .map(|t| t.elapsed() > Duration::from_secs(120))
-            .unwrap_or(true);
-        let temp_hot = temp_c.is_some_and(|t| t >= self.settings.hot_temperature as f32);
+            .map(|t| t.elapsed().as_secs())
+            .unwrap_or(u64::MAX);
         let critical_temp = temp_c.is_some_and(|t| t >= 93.0);
 
-        if self.settings.enabled && !self.settings.fan_is_manual() && fan_cooldown_ok {
-            if (self.fan_override_until.is_none() || critical_temp)
-                && (temp_hot || (self.settings.adaptive_fan_by_workload && self.heavy_streak >= 2))
-                && self.fan_mode != FanMode::Performance
-            {
+        if self.settings.enabled && !self.settings.fan_is_manual() {
+            if let Some(target_fan) = decide_adaptive_fan_mode(&AdaptiveFanInput {
+                current_mode: self.fan_mode,
+                temp_c,
+                cpu_load,
+                workload_state: &workload_state,
+                adaptive_by_workload: self.settings.adaptive_fan_by_workload,
+                hot_temp: self.settings.hot_temperature as f32,
+                normal_temp: self.settings.normal_temperature as f32,
+                heavy_streak: self.heavy_streak,
+                calm_streak: self.calm_streak,
+                quiet_streak: self.quiet_streak,
+                override_active: self.fan_override_until.is_some(),
+                secs_since_change,
+            }) {
                 if critical_temp {
                     self.fan_override_until = None;
                 }
-                let _ = self.set_fan_mode(FanMode::Performance, false, 0, "auto");
-            } else if self.fan_override_until.is_none()
-                && self.fan_mode != FanMode::Standard
-                && self.calm_streak >= 2
-                && cpu_load <= 45.0
-                && temp_c.map(|t| t <= self.settings.normal_temperature as f32).unwrap_or(true)
-            {
-                let _ = self.set_fan_mode(FanMode::Standard, false, 0, "auto");
+                let _ = self.set_fan_mode(target_fan, false, 0, "auto");
             }
         }
 
@@ -1187,6 +1198,83 @@ impl OmniEngine {
     }
 }
 
+pub struct AdaptiveFanInput<'a> {
+    pub current_mode: FanMode,
+    pub temp_c: Option<f32>,
+    pub cpu_load: f32,
+    pub workload_state: &'a str,
+    pub adaptive_by_workload: bool,
+    pub hot_temp: f32,
+    pub normal_temp: f32,
+    pub heavy_streak: u32,
+    pub calm_streak: u32,
+    pub quiet_streak: u32,
+    pub override_active: bool,
+    pub secs_since_change: u64,
+}
+
+/// 3-tier adaptive fan controller (`Whisper` <-> `Standard` <-> `Performance`) with thermal &
+/// CPU-load deadbands so the fan never oscillates/hunts while staying quiet when cool and
+/// ramping up fast when hot or under heavy workload.
+pub fn decide_adaptive_fan_mode(inp: &AdaptiveFanInput<'_>) -> Option<FanMode> {
+    let critical_temp = inp.temp_c.is_some_and(|t| t >= 93.0);
+    if critical_temp {
+        return (inp.current_mode != FanMode::Performance && inp.secs_since_change >= 15)
+            .then_some(FanMode::Performance);
+    }
+
+    if inp.override_active {
+        return None;
+    }
+
+    let temp_hot = inp.temp_c.is_some_and(|t| t >= inp.hot_temp);
+    let workload_heavy = inp.adaptive_by_workload && inp.heavy_streak >= 2;
+    let is_busy_workload = inp.workload_state == "heavy" || inp.workload_state == "gaming";
+
+    // 1. Escalate to Performance when CPU is hot (>= hot_temp) or sustained heavy/gaming workload
+    if inp.current_mode != FanMode::Performance
+        && ((temp_hot && inp.secs_since_change >= 30)
+            || (workload_heavy && inp.secs_since_change >= 60))
+    {
+        return Some(FanMode::Performance);
+    }
+
+    let quiet_enter_temp = (inp.normal_temp - 14.0).clamp(48.0, 58.0);
+    let quiet_exit_temp = (quiet_enter_temp + 8.0).min(inp.normal_temp);
+
+    // 2. Wake up promptly from Whisper -> Standard when temp crosses deadband or load rises
+    if inp.current_mode == FanMode::Whisper && inp.secs_since_change >= 45 {
+        let warm_enough = inp.temp_c.is_some_and(|t| t >= quiet_exit_temp);
+        if warm_enough || inp.cpu_load >= 38.0 || is_busy_workload {
+            return Some(FanMode::Standard);
+        }
+        return None;
+    }
+
+    // 3. Step down Performance -> Standard once cooled & calm (120s cooldown prevents hunting)
+    if inp.current_mode == FanMode::Performance
+        && inp.secs_since_change >= 120
+        && inp.calm_streak >= 2
+        && inp.cpu_load <= 45.0
+        && inp.temp_c.map(|t| t <= inp.normal_temp).unwrap_or(true)
+    {
+        return Some(FanMode::Standard);
+    }
+
+    // 4. Step down Standard -> Whisper when genuinely cool & light for ~60s (4 ticks)
+    if inp.current_mode == FanMode::Standard
+        && inp.secs_since_change >= 120
+        && !is_busy_workload
+        && inp.quiet_streak >= 4
+        && inp.cpu_load <= 22.0
+        && inp.temp_c.is_some_and(|t| t <= quiet_enter_temp)
+    {
+        return Some(FanMode::Whisper);
+    }
+
+    None
+}
+
 fn load_automation_settings() -> AutomationSettings {
     let path = user_data_dir().join("system-automation.json");
     let Ok(raw) = fs::read_to_string(path) else {
@@ -1277,6 +1365,94 @@ mod tests {
         assert_eq!(eng.settings.battery_control_mode, "manual");
         assert_eq!(eng.settings.control_mode, "manual");
         assert!(eng.fan_override_until.is_none());
+    }
+
+    #[test]
+    fn verify_three_tier_adaptive_fan_transitions_and_deadband() {
+        // 1. Standard -> Whisper after 4 cool/light ticks (<= 58C, <= 22% CPU, cooldown >= 120s)
+        let to_whisper = decide_adaptive_fan_mode(&AdaptiveFanInput {
+            current_mode: FanMode::Standard,
+            temp_c: Some(53.0),
+            cpu_load: 12.0,
+            workload_state: "idle",
+            adaptive_by_workload: true,
+            hot_temp: 85.0,
+            normal_temp: 72.0,
+            heavy_streak: 0,
+            calm_streak: 6,
+            quiet_streak: 4,
+            override_active: false,
+            secs_since_change: 150,
+        });
+        assert_eq!(to_whisper, Some(FanMode::Whisper));
+
+        // 2. Hysteresis deadband: at 62C & 25% CPU while in Whisper, stay Whisper (no hunting!)
+        let hold_whisper = decide_adaptive_fan_mode(&AdaptiveFanInput {
+            current_mode: FanMode::Whisper,
+            temp_c: Some(62.0),
+            cpu_load: 25.0,
+            workload_state: "normal",
+            adaptive_by_workload: true,
+            hot_temp: 85.0,
+            normal_temp: 72.0,
+            heavy_streak: 0,
+            calm_streak: 4,
+            quiet_streak: 0,
+            override_active: false,
+            secs_since_change: 80,
+        });
+        assert_eq!(hold_whisper, None);
+
+        // 3. Whisper -> Standard once temp crosses exit threshold (>= 66C) or CPU >= 38%
+        let wake_standard = decide_adaptive_fan_mode(&AdaptiveFanInput {
+            current_mode: FanMode::Whisper,
+            temp_c: Some(67.0),
+            cpu_load: 30.0,
+            workload_state: "normal",
+            adaptive_by_workload: true,
+            hot_temp: 85.0,
+            normal_temp: 72.0,
+            heavy_streak: 0,
+            calm_streak: 2,
+            quiet_streak: 0,
+            override_active: false,
+            secs_since_change: 50,
+        });
+        assert_eq!(wake_standard, Some(FanMode::Standard));
+
+        // 4. Whisper/Standard -> Performance rapidly when CPU hits hot_temp (>= 85C)
+        let to_perf = decide_adaptive_fan_mode(&AdaptiveFanInput {
+            current_mode: FanMode::Whisper,
+            temp_c: Some(86.0),
+            cpu_load: 75.0,
+            workload_state: "heavy",
+            adaptive_by_workload: true,
+            hot_temp: 85.0,
+            normal_temp: 72.0,
+            heavy_streak: 1,
+            calm_streak: 0,
+            quiet_streak: 0,
+            override_active: false,
+            secs_since_change: 35,
+        });
+        assert_eq!(to_perf, Some(FanMode::Performance));
+
+        // 5. Performance -> Standard first (never drops straight to Whisper in one jump)
+        let cool_down = decide_adaptive_fan_mode(&AdaptiveFanInput {
+            current_mode: FanMode::Performance,
+            temp_c: Some(54.0),
+            cpu_load: 10.0,
+            workload_state: "idle",
+            adaptive_by_workload: true,
+            hot_temp: 85.0,
+            normal_temp: 72.0,
+            heavy_streak: 0,
+            calm_streak: 5,
+            quiet_streak: 5,
+            override_active: false,
+            secs_since_change: 130,
+        });
+        assert_eq!(cool_down, Some(FanMode::Standard));
     }
 }
 
