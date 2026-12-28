@@ -422,11 +422,23 @@ impl OmniEngine {
 
         if let Some(ref fm_str) = patch.fan_mode {
             let fm = FanMode::from_str_lenient(fm_str);
+            // User changed Fan / Fans+Power from G-Helper -> automatically switch Fan Control Mode to MANUAL
+            // unless the patch explicitly requested "auto". Battery Control Mode stays untouched.
+            if patch.fan_control_mode.as_deref().map(normalize_control_mode) != Some("auto")
+                && !self.settings.fan_is_manual()
+            {
+                self.settings.fan_control_mode = "manual".to_string();
+                self.fan_override_until = None;
+                modes_changed = true;
+                notes.push("Mode Kipas → Manual".to_string());
+            }
             if fm != self.fan_mode {
                 self.fan_mode = fm;
                 if !self.settings.fan_is_manual() {
                     self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
                     self.fan_override_source = "ghelper".to_string();
+                } else {
+                    self.fan_override_until = None;
                 }
                 asus_acpi::sync_myasus_ini(Some(fm), None);
                 notes.push(format!("Fan → {}", fm.label_id()));
@@ -452,6 +464,17 @@ impl OmniEngine {
                     }
                 })
             });
+        // User changed Battery Charge Limit / Full Charge from G-Helper -> automatically switch Battery Control Mode to MANUAL
+        // unless the patch explicitly requested "auto". Fan Control Mode stays untouched.
+        if (patch.battery_limit.is_some() || patch.battery_mode.is_some())
+            && patch.battery_control_mode.as_deref().map(normalize_control_mode) != Some("auto")
+            && !self.settings.battery_is_manual()
+        {
+            self.settings.battery_control_mode = "manual".to_string();
+            self.battery_override_until = None;
+            modes_changed = true;
+            notes.push("Mode Baterai → Manual".to_string());
+        }
         if let Some(lim) = patch.battery_limit {
             let clamped = lim.clamp(40, 100);
             if self.battery_limit != clamped {
@@ -472,10 +495,16 @@ impl OmniEngine {
                 if !self.settings.battery_is_manual() {
                     self.battery_override_until = Some(now + Duration::from_secs(90 * 60));
                     self.battery_override_source = "ghelper".to_string();
+                } else {
+                    self.battery_override_until = None;
                 }
                 asus_acpi::sync_myasus_ini(None, Some(bm));
                 notes.push(format!("Baterai → {:?}", bm));
             }
+        }
+        if modes_changed {
+            self.settings.normalize_modes();
+            self.persist_automation_settings();
         }
 
         if let Some(auto_rr) = patch.auto_refresh_rate {
@@ -527,16 +556,22 @@ impl OmniEngine {
     }
 
     fn persist_automation_settings(&self) {
-        let path = user_data_dir().join("system-automation.json");
-        if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
-            let _ = fs::write(path, json);
+        #[cfg(not(test))]
+        {
+            let path = user_data_dir().join("system-automation.json");
+            if let Ok(json) = serde_json::to_string_pretty(&self.settings) {
+                let _ = fs::write(path, json);
+            }
         }
     }
 
     fn persist_myasus_state(&self) {
-        let path = user_data_dir().join("myasus-state.json");
-        if let Ok(json) = serde_json::to_string_pretty(&self.myasus) {
-            let _ = fs::write(path, json);
+        #[cfg(not(test))]
+        {
+            let path = user_data_dir().join("myasus-state.json");
+            if let Ok(json) = serde_json::to_string_pretty(&self.myasus) {
+                let _ = fs::write(path, json);
+            }
         }
     }
 
@@ -820,27 +855,30 @@ impl OmniEngine {
         if self.settings.ghelper_sync_enabled {
             if let Some(ext) = self.ghelper_tracker.poll_external_change() {
                 let mut parts = Vec::new();
+                let mut auto_modes_updated = false;
                 if let Some(fm) = ext.fan_mode {
                     if fm != self.fan_mode {
                         self.fan_mode = fm;
-                        if !self.settings.fan_is_manual() {
-                            self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
-                            self.fan_override_source = "ghelper".to_string();
-                        }
+                        self.settings.fan_control_mode = "manual".to_string();
+                        self.fan_override_until = None;
+                        auto_modes_updated = true;
                         asus_acpi::sync_myasus_ini(Some(fm), None);
-                        parts.push(format!("Fan → {}", fm.label_id()));
+                        parts.push(format!("Fan → {} (Manual)", fm.label_id()));
                     }
                 }
                 if let Some(bm) = ext.battery_mode {
                     if bm != self.battery_mode {
                         self.battery_mode = bm;
-                        if !self.settings.battery_is_manual() {
-                            self.battery_override_until = Some(now + Duration::from_secs(90 * 60));
-                            self.battery_override_source = "ghelper".to_string();
-                        }
+                        self.settings.battery_control_mode = "manual".to_string();
+                        self.battery_override_until = None;
+                        auto_modes_updated = true;
                         asus_acpi::sync_myasus_ini(None, Some(bm));
-                        parts.push(format!("Baterai → {:?}", bm));
+                        parts.push(format!("Baterai → {:?} (Manual)", bm));
                     }
+                }
+                if auto_modes_updated {
+                    self.settings.normalize_modes();
+                    self.persist_automation_settings();
                 }
                 if !parts.is_empty() {
                     self.persist_hardware_state();
@@ -1134,14 +1172,17 @@ impl OmniEngine {
     }
 
     fn persist_hardware_state(&self) {
-        let state = PersistedHardwareState {
-            fan_mode: Some(self.fan_mode),
-            battery_mode: Some(self.battery_mode),
-            updated_at: Some(chrono::Utc::now().to_rfc3339()),
-        };
-        let path = user_data_dir().join("hardware-state.json");
-        if let Ok(json) = serde_json::to_string_pretty(&state) {
-            let _ = fs::write(path, json);
+        #[cfg(not(test))]
+        {
+            let state = PersistedHardwareState {
+                fan_mode: Some(self.fan_mode),
+                battery_mode: Some(self.battery_mode),
+                updated_at: Some(chrono::Utc::now().to_rfc3339()),
+            };
+            let path = user_data_dir().join("hardware-state.json");
+            if let Ok(json) = serde_json::to_string_pretty(&state) {
+                let _ = fs::write(path, json);
+            }
         }
     }
 }
@@ -1204,6 +1245,38 @@ mod tests {
         assert!(cfg.fan_is_manual());
         assert!(cfg.battery_is_manual());
         assert_eq!(cfg.control_mode, "manual");
+    }
+
+    #[test]
+    fn verify_ghelper_battery_or_fan_patch_auto_locks_only_target_mode_to_manual() {
+        let mut eng = OmniEngine::new();
+        eng.settings.fan_control_mode = "auto".to_string();
+        eng.settings.battery_control_mode = "auto".to_string();
+        eng.settings.normalize_modes();
+
+        // 1. User moves Battery Charge Limit slider in G-Helper -> Battery becomes Manual, Fan stays Auto
+        eng.apply_external_ghelper_sync(&UnifiedSyncPatch {
+            source: Some("ghelper".to_string()),
+            battery_limit: Some(80),
+            battery_mode: Some("balanced".to_string()),
+            ..UnifiedSyncPatch::default()
+        });
+        assert_eq!(eng.battery_limit, 80);
+        assert_eq!(eng.settings.battery_control_mode, "manual");
+        assert_eq!(eng.settings.fan_control_mode, "auto");
+        assert!(eng.battery_override_until.is_none());
+
+        // 2. User clicks Silent / Fans+Power in G-Helper -> Fan becomes Manual too
+        eng.apply_external_ghelper_sync(&UnifiedSyncPatch {
+            source: Some("ghelper".to_string()),
+            fan_mode: Some("whisper".to_string()),
+            ..UnifiedSyncPatch::default()
+        });
+        assert_eq!(eng.fan_mode, FanMode::Whisper);
+        assert_eq!(eng.settings.fan_control_mode, "manual");
+        assert_eq!(eng.settings.battery_control_mode, "manual");
+        assert_eq!(eng.settings.control_mode, "manual");
+        assert!(eng.fan_override_until.is_none());
     }
 }
 
