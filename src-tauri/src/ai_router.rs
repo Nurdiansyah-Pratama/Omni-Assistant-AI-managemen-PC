@@ -210,8 +210,9 @@ fn build_live_context(engine: &Arc<Mutex<OmniEngine>>) -> String {
             if st.awake_enabled { "ON" } else { "OFF" }
         ),
         format!(
-            "Mode Kontrol: {} | G-Helper Live IPC: {} | AI Studio Camera: {} (Efek: {})",
-            st.control_mode.to_uppercase(),
+            "Mode Kontrol: Kipas={} · Baterai={} | G-Helper Live IPC: {} | AI Studio Camera: {} (Efek: {})",
+            st.fan_control_mode.to_uppercase(),
+            st.battery_control_mode.to_uppercase(),
             if st.ghelper_live_connected { "Tersambung 2-Arah Real-Time" } else if st.ghelper.running { "Aktif" } else { "Siap" },
             if st.ai_studio_camera.running { "Berjalan" } else { "Siap" },
             st.myasus.ai_camera_mode
@@ -286,7 +287,7 @@ fn build_system_prompt(
         ""
     } else if provider == "ollama" {
         "Untuk aksi/status PC, balas HANYA 1 baris: <omni_tool>{\"name\":\"NAMA\",\"args\":{}}</omni_tool>\n\
-         Tools: get_system_status({}), boost_pc({}), free_memory_safe({}), open_pc_manager({}), set_control_mode({\"mode\":\"auto\"|\"manual\"}), \
+         Tools: get_system_status({}), boost_pc({}), free_memory_safe({}), open_pc_manager({}), set_control_mode({\"target\":\"all\"|\"fan\"|\"battery\",\"mode\":\"auto\"|\"manual\"}), \
          set_fan_mode({\"mode\":\"whisper\"|\"standard\"|\"performance\"}), \
          set_battery_mode({\"mode\":\"full\"|\"balanced\"|\"lifespan\"}), set_display_refresh_rate({\"hz\":60|120}), \
          set_myasus_control({\"fnLock\":bool,\"touchpadEnabled\":bool,\"tru2lifeEnabled\":bool,\"targetModeEnabled\":bool,\"oledPixelRefresh\":bool,\"oledTaskbarAutohide\":bool,\"oledTaskbarTransparency\":bool,\"oledFlickerFreeDimming\":0..100,\"visualMode\":\"default\"|\"vivid\"|\"manual\"|\"eyecare\"|\"ereading\",\"colorGamut\":\"native\"|\"srgb\"|\"dcip3\"|\"displayp3\",\"kbdBacklightSleepMode\":\"never\"|\"ac_and_battery\"|\"battery_only\",\"kbdBacklightTimeoutMinutes\":5,\"aiCameraMode\":\"off\"|\"lighting\"|\"blur\"|\"motion_tracking\",\"micMuted\":bool,\"speakerMuted\":bool}), \
@@ -310,7 +311,7 @@ fn build_system_prompt(
          - figcraft_call: {\"tool\":\"create_node|set_properties|batch|mermaid_to_board|inspect_document|save_file|export|...\",\"arguments\":{}} (operasikan FigCraft UI design langsung via MCP!)\n\
          - run_rclone: {\"args\":[\"version\"|\"listremotes\"|\"lsd\"|...]} (jalankan perintah CLI rclone langsung)\n\
          - free_memory_safe: {}\n\
-         - set_control_mode: {\"mode\":\"auto\"|\"manual\"}\n\
+         - set_control_mode: {\"target\":\"all\"|\"fan\"|\"battery\",\"mode\":\"auto\"|\"manual\"}\n\
          - set_fan_mode: {\"mode\":\"whisper\"|\"standard\"|\"performance\",\"durationMinutes\":60}\n\
          - set_battery_mode: {\"mode\":\"full\"|\"balanced\"|\"lifespan\",\"durationMinutes\":90}\n\
          - set_display_refresh_rate: {\"hz\":60|120,\"durationMinutes\":60}\n\
@@ -629,6 +630,7 @@ fn execute_local_tool_inner(
         }
         "set_control_mode" => {
             let raw_mode = args["mode"].as_str().unwrap_or("");
+            let target = args["target"].as_str().unwrap_or("all");
             let mode = match security_core::validate_control_mode(raw_mode) {
                 Ok(m) => m,
                 Err(e) => {
@@ -639,7 +641,7 @@ fn execute_local_tool_inner(
                 }
             };
             if let Ok(mut eng) = engine.lock() {
-                let msg = eng.set_control_mode(mode, "chat");
+                let msg = eng.set_control_mode_target(target, mode, "chat");
                 (
                     ExecutedToolAction { tool: name.to_string(), summary: msg.clone(), ok: true },
                     msg,
@@ -1131,17 +1133,39 @@ fn try_direct_local_command(
         }
     }
 
-    // Global Auto / Manual mode commands
+    // Split Fan / Battery Auto & Manual mode commands (with backward-compatible global commands)
+    let mentions_fan = low.contains("kipas") || low.contains("fan");
+    let mentions_battery = low.contains("baterai") || low.contains("batre") || low.contains("battery") || low.contains("cas");
+    let asks_manual = (low.contains("manual") || low.contains("kunci mode")) && !low.contains("visual");
+    let asks_auto = low.contains("otomatis") || low.contains("auto");
+
+    if asks_manual && mentions_fan && !mentions_battery {
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"target":"fan","mode":"manual"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if asks_auto && mentions_fan && !mentions_battery && !low.contains("refresh") {
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"target":"fan","mode":"auto"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if asks_manual && mentions_battery && !mentions_fan {
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"target":"battery","mode":"manual"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+    if asks_auto && mentions_battery && !mentions_fan && !low.contains("refresh") && !low.contains("saat") && !low.contains("kalau") && !low.contains("jika") {
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"target":"battery","mode":"auto"}), settings);
+        return Some((format!("Siap! {out}"), vec![act]));
+    }
+
     if (low.contains("mode manual") || low.contains("pindah manual") || low.contains("ke manual") || low.contains("jadikan manual"))
         && !low.contains("visual")
     {
-        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"mode":"manual"}), settings);
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"target":"all","mode":"manual"}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
     }
     if low.contains("mode otomatis") || low.contains("mode auto") || low.contains("pindah otomatis")
         || ((low.contains("balik") || low.contains("kembali")) && (low.contains("otomatis") || low.contains("auto")))
     {
-        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"mode":"auto"}), settings);
+        let (act, out) = execute_local_tool(ctx, "set_control_mode", &json!({"target":"all","mode":"auto"}), settings);
         return Some((format!("Siap! {out}"), vec![act]));
     }
 

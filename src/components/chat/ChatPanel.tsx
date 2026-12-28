@@ -378,12 +378,24 @@ function getSystemModeIndicator(
   status: SystemStatus | null,
   dashboard: DashboardSnapshot | null,
 ): SystemModeIndicator {
-  if (status?.controlMode === "manual") {
+  const fanManual = (status?.fanControlMode ?? status?.controlMode) === "manual";
+  const batManual =
+    (status?.batteryControlMode ?? status?.controlMode) === "manual";
+
+  if (fanManual && batManual) {
     return {
       kind: "chat",
-      label: "Mode: Manual",
+      label: "Manual: Kipas & Batre",
       tooltip:
-        "Mode kontrol Manual aktif (sinkron 2-arah dengan G-Helper). Klik untuk melihat atau pindah ke Otomatis.",
+        "Mode Kipas & Mode Baterai sama-sama Manual (sinkron 2-arah dengan G-Helper). Klik untuk ubah ke Otomatis.",
+    };
+  }
+  if (fanManual || batManual) {
+    const label = fanManual ? "Kipas: Manual · Batre: Auto" : "Kipas: Auto · Batre: Manual";
+    return {
+      kind: "chat",
+      label,
+      tooltip: `${label} (sinkron 2-arah dengan G-Helper). Klik untuk mengatur mode Kipas & Baterai.`,
     };
   }
 

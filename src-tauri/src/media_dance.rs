@@ -158,10 +158,8 @@ fn save_persisted_enabled(enabled: bool) {
 
 #[derive(Debug, Clone, Default)]
 pub struct ActiveMediaSession {
-    pub playing: bool,
     pub title: String,
     pub artist: String,
-    pub source_app_raw: String,
     pub source_app_label: String,
 }
 
@@ -363,10 +361,8 @@ fn query_smtc_playing_session(
 
             let label = prettify_source_app(&source_raw);
             let item = ActiveMediaSession {
-                playing: true,
                 title,
                 artist,
-                source_app_raw: source_raw.clone(),
                 source_app_label: label,
             };
 

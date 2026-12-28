@@ -72,6 +72,8 @@ export interface AutomationSettings {
   ghelperSyncEnabled: boolean;
   autoRefreshRateEnabled: boolean;
   controlMode?: ControlMode;
+  fanControlMode?: ControlMode;
+  batteryControlMode?: ControlMode;
 }
 
 export interface GHelperSyncStatus {
@@ -211,6 +213,8 @@ export interface SystemStatus {
   } | null;
   isAdmin?: boolean;
   controlMode?: ControlMode;
+  fanControlMode?: ControlMode;
+  batteryControlMode?: ControlMode;
   ghelperLiveConnected?: boolean;
   myasus?: MyAsusState;
   activeOverrides?: {

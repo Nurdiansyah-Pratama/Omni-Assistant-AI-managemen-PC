@@ -103,7 +103,10 @@ declare global {
         input: AutomationSettings,
       ) => Promise<AutomationSettings>;
       setFanMode: (mode: FanMode) => Promise<void>;
-      setControlMode?: (mode: ControlMode) => Promise<string>;
+      setControlMode?: (
+        mode: ControlMode,
+        target?: "all" | "fan" | "battery",
+      ) => Promise<string>;
       updateMyAsusControls?: (patch: MyAsusPatch) => Promise<string>;
       onSystemStateChanged?: (callback: () => void) => () => void;
       setBatteryMode: (mode: BatteryMode) => Promise<void>;

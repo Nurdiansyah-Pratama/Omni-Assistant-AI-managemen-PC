@@ -41,7 +41,9 @@ pub struct AutomationSettings {
     pub ghelper_sync_enabled: bool,
     pub auto_refresh_rate_enabled: bool,
     pub awake_enabled: bool,
-    pub control_mode: String, // "auto" | "manual"
+    pub control_mode: String,         // derived legacy summary: "manual" when both fan & battery manual, else "auto"
+    pub fan_control_mode: String,     // "auto" | "manual"
+    pub battery_control_mode: String, // "auto" | "manual"
 }
 
 impl Default for AutomationSettings {
@@ -67,7 +69,37 @@ impl Default for AutomationSettings {
             auto_refresh_rate_enabled: true,
             awake_enabled: false,
             control_mode: "auto".to_string(),
+            fan_control_mode: "auto".to_string(),
+            battery_control_mode: "auto".to_string(),
         }
+    }
+}
+
+fn normalize_control_mode(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("manual") {
+        "manual"
+    } else {
+        "auto"
+    }
+}
+
+impl AutomationSettings {
+    pub fn normalize_modes(&mut self) {
+        self.fan_control_mode = normalize_control_mode(&self.fan_control_mode).to_string();
+        self.battery_control_mode = normalize_control_mode(&self.battery_control_mode).to_string();
+        self.control_mode = if self.fan_control_mode == "manual" && self.battery_control_mode == "manual" {
+            "manual".to_string()
+        } else {
+            "auto".to_string()
+        };
+    }
+
+    pub fn fan_is_manual(&self) -> bool {
+        self.fan_control_mode == "manual"
+    }
+
+    pub fn battery_is_manual(&self) -> bool {
+        self.battery_control_mode == "manual"
     }
 }
 
@@ -133,6 +165,8 @@ pub struct SystemStatus {
     pub pending_battery_rule: Option<serde_json::Value>,
     pub is_admin: bool,
     pub control_mode: String,
+    pub fan_control_mode: String,
+    pub battery_control_mode: String,
     pub ghelper_live_connected: bool,
     pub myasus: MyAsusState,
     pub active_overrides: ActiveOverrides,
@@ -205,9 +239,7 @@ pub struct OmniEngine {
 impl OmniEngine {
     pub fn new() -> Self {
         let mut settings = load_automation_settings();
-        if settings.control_mode != "manual" {
-            settings.control_mode = "auto".to_string();
-        }
+        settings.normalize_modes();
         let hw = load_hardware_state();
         let fan_mode = asus_acpi::read_acpi_fan_mode()
             .or(hw.fan_mode)
@@ -274,25 +306,46 @@ impl OmniEngine {
     }
 
     pub fn set_control_mode(&mut self, mode: &str, source: &str) -> String {
-        let norm = if mode.trim().eq_ignore_ascii_case("manual") {
-            "manual"
-        } else {
-            "auto"
+        self.set_control_mode_target("all", mode, source)
+    }
+
+    pub fn set_control_mode_target(&mut self, target: &str, mode: &str, source: &str) -> String {
+        let norm = normalize_control_mode(mode);
+        let scope = match target.trim().to_ascii_lowercase().as_str() {
+            "fan" | "kipas" => "fan",
+            "battery" | "baterai" | "batre" => "battery",
+            _ => "all",
         };
-        self.settings.control_mode = norm.to_string();
-        if norm == "auto" {
-            self.fan_override_until = None;
-            self.battery_override_until = None;
+
+        if scope == "fan" || scope == "all" {
+            self.settings.fan_control_mode = norm.to_string();
+            if norm == "auto" {
+                self.fan_override_until = None;
+            }
+        }
+        if scope == "battery" || scope == "all" {
+            self.settings.battery_control_mode = norm.to_string();
+            if norm == "auto" {
+                self.battery_override_until = None;
+            }
+        }
+        if scope == "all" && norm == "auto" {
             self.refresh_override_hz = None;
             self.refresh_override_until = None;
             self.last_auto_refresh_on_battery = None;
             self.evaluate_auto_refresh(true);
         }
+
+        self.settings.normalize_modes();
         self.persist_automation_settings();
-        self.last_action = if norm == "manual" {
-            "🎛️ Mode Kontrol diubah ke MANUAL — otomatisasi Omni dijeda, bebas atur dari Omni maupun G-Helper.".to_string()
-        } else {
-            "🤖 Mode Kontrol diubah ke OTOMATIS — Omni adaptif mengatur kipas, baterai & refresh rate secara sinkron dengan G-Helper.".to_string()
+
+        self.last_action = match (scope, norm) {
+            ("fan", "manual") => "🎛️ Mode Kipas diubah ke MANUAL — kecepatan kipas dikunci sesuai pilihanmu (Mode Baterai tidak ikut berubah).".to_string(),
+            ("fan", _) => "🤖 Mode Kipas diubah ke OTOMATIS — Omni adaptif mengatur kipas sesuai suhu & beban kerja.".to_string(),
+            ("battery", "manual") => "🎛️ Mode Baterai diubah ke MANUAL — batas cas baterai dikunci sesuai pilihanmu (Mode Kipas tidak ikut berubah).".to_string(),
+            ("battery", _) => "🤖 Mode Baterai diubah ke OTOMATIS — Omni menjaga kesehatan baterai secara adaptif.".to_string(),
+            (_, "manual") => "🎛️ Mode Kipas & Baterai diubah ke MANUAL — bebas atur dari Omni maupun G-Helper tanpa tertimpa Auto.".to_string(),
+            _ => "🤖 Mode Kipas & Baterai diubah ke OTOMATIS — Omni adaptif mengatur kipas, baterai & refresh rate secara sinkron dengan G-Helper.".to_string(),
         };
         self.last_error.clear();
         if source != "ghelper" {
@@ -322,25 +375,56 @@ impl OmniEngine {
         self.ghelper_live_connected = true;
         self.last_ghelper_ping_at = Some(now);
 
-        if let Some(ref cm) = patch.control_mode {
-            let norm = if cm.eq_ignore_ascii_case("manual") { "manual" } else { "auto" };
-            if self.settings.control_mode != norm {
-                self.settings.control_mode = norm.to_string();
+        let mut modes_changed = false;
+        if let Some(ref fcm) = patch.fan_control_mode {
+            let norm = normalize_control_mode(fcm);
+            if self.settings.fan_control_mode != norm {
+                self.settings.fan_control_mode = norm.to_string();
                 if norm == "auto" {
                     self.fan_override_until = None;
-                    self.battery_override_until = None;
-                    self.refresh_override_until = None;
                 }
-                self.persist_automation_settings();
-                notes.push(format!("Mode → {}", if norm == "manual" { "Manual" } else { "Otomatis" }));
+                modes_changed = true;
+                notes.push(format!("Mode Kipas → {}", if norm == "manual" { "Manual" } else { "Otomatis" }));
             }
+        }
+        if let Some(ref bcm) = patch.battery_control_mode {
+            let norm = normalize_control_mode(bcm);
+            if self.settings.battery_control_mode != norm {
+                self.settings.battery_control_mode = norm.to_string();
+                if norm == "auto" {
+                    self.battery_override_until = None;
+                }
+                modes_changed = true;
+                notes.push(format!("Mode Baterai → {}", if norm == "manual" { "Manual" } else { "Otomatis" }));
+            }
+        }
+        // Backward-compatible legacy `controlMode` patch when neither split mode was provided
+        if patch.fan_control_mode.is_none() && patch.battery_control_mode.is_none() {
+            if let Some(ref cm) = patch.control_mode {
+                let norm = normalize_control_mode(cm);
+                if self.settings.fan_control_mode != norm || self.settings.battery_control_mode != norm {
+                    self.settings.fan_control_mode = norm.to_string();
+                    self.settings.battery_control_mode = norm.to_string();
+                    if norm == "auto" {
+                        self.fan_override_until = None;
+                        self.battery_override_until = None;
+                        self.refresh_override_until = None;
+                    }
+                    modes_changed = true;
+                    notes.push(format!("Mode → {}", if norm == "manual" { "Manual" } else { "Otomatis" }));
+                }
+            }
+        }
+        if modes_changed {
+            self.settings.normalize_modes();
+            self.persist_automation_settings();
         }
 
         if let Some(ref fm_str) = patch.fan_mode {
             let fm = FanMode::from_str_lenient(fm_str);
             if fm != self.fan_mode {
                 self.fan_mode = fm;
-                if self.settings.control_mode == "auto" {
+                if !self.settings.fan_is_manual() {
                     self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
                     self.fan_override_source = "ghelper".to_string();
                 }
@@ -385,7 +469,7 @@ impl OmniEngine {
                         BatteryMode::Full => 100,
                     };
                 }
-                if self.settings.control_mode == "auto" {
+                if !self.settings.battery_is_manual() {
                     self.battery_override_until = Some(now + Duration::from_secs(90 * 60));
                     self.battery_override_source = "ghelper".to_string();
                 }
@@ -458,9 +542,7 @@ impl OmniEngine {
 
     pub fn save_settings(&mut self, next: AutomationSettings) -> AutomationSettings {
         self.settings = next;
-        if self.settings.control_mode != "manual" {
-            self.settings.control_mode = "auto".to_string();
-        }
+        self.settings.normalize_modes();
         self.awake_enabled = self.settings.awake_enabled;
         hardware::set_awake_mode(self.awake_enabled);
         self.persist_automation_settings();
@@ -504,7 +586,7 @@ impl OmniEngine {
         }
         asus_acpi::sync_myasus_ini(Some(mode), None);
 
-        if is_manual && self.settings.control_mode == "auto" {
+        if is_manual && !self.settings.fan_is_manual() {
             let mins = duration_mins.clamp(5, 720);
             self.fan_override_until = Some(Instant::now() + Duration::from_secs(mins as u64 * 60));
             self.fan_override_source = source.to_string();
@@ -513,7 +595,7 @@ impl OmniEngine {
                 mode.label_id()
             );
         } else if is_manual {
-            self.last_action = format!("🌀 Fan diubah ke {} (Mode Manual).", mode.label_id());
+            self.last_action = format!("🌀 Fan diubah ke {} (Mode Manual Kipas).", mode.label_id());
         } else {
             self.last_action = format!("🌀 Fan otomatis disesuaikan ke {}.", mode.label_id());
         }
@@ -547,14 +629,14 @@ impl OmniEngine {
             BatteryMode::Balanced => "Balanced (80%)",
             BatteryMode::Full => "Full Capacity (100%)",
         };
-        if is_manual && self.settings.control_mode == "auto" {
+        if is_manual && !self.settings.battery_is_manual() {
             let mins = duration_mins.clamp(5, 720);
             self.battery_override_until =
                 Some(Instant::now() + Duration::from_secs(mins as u64 * 60));
             self.battery_override_source = source.to_string();
             self.last_action = format!("🔋 Baterai diubah ke {label} ({mins} mnt, lalu balik otomatis).");
         } else if is_manual {
-            self.last_action = format!("🔋 Baterai diubah ke {label} (Mode Manual).");
+            self.last_action = format!("🔋 Baterai diubah ke {label} (Mode Manual Baterai).");
         } else {
             self.last_action = format!("🔋 Battery Health Charging otomatis diubah ke {label}.");
         }
@@ -573,7 +655,7 @@ impl OmniEngine {
             BatteryMode::Full
         };
         self.persist_hardware_state();
-        if self.settings.control_mode == "auto" {
+        if !self.settings.battery_is_manual() {
             self.battery_override_until = Some(Instant::now() + Duration::from_secs(90 * 60));
             self.battery_override_source = source.to_string();
         }
@@ -645,23 +727,27 @@ impl OmniEngine {
     }
 
     pub fn restore_auto(&mut self, target: &str) -> String {
-        if target == "all" {
-            self.settings.control_mode = "auto".to_string();
-            self.persist_automation_settings();
-        }
         if target == "all" || target == "fan" {
+            self.settings.fan_control_mode = "auto".to_string();
             self.fan_override_until = None;
         }
         if target == "all" || target == "battery" {
+            self.settings.battery_control_mode = "auto".to_string();
             self.battery_override_until = None;
         }
+        self.settings.normalize_modes();
+        self.persist_automation_settings();
         if target == "all" {
             self.refresh_override_hz = None;
             self.refresh_override_until = None;
             self.last_auto_refresh_on_battery = None;
             self.evaluate_auto_refresh(true);
         }
-        self.last_action = "🔄 Kontrol dikembalikan ke mode otomatis penuh Omni Rust.".to_string();
+        self.last_action = match target {
+            "fan" => "🔄 Mode Kipas dikembalikan ke otomatis.".to_string(),
+            "battery" => "🔄 Mode Baterai dikembalikan ke otomatis.".to_string(),
+            _ => "🔄 Kontrol Kipas & Baterai dikembalikan ke mode otomatis penuh Omni Rust.".to_string(),
+        };
         self.last_error.clear();
         self.push_live_to_ghelper();
         self.last_action.clone()
@@ -695,10 +781,11 @@ impl OmniEngine {
             BatteryMode::Full => "100%",
         };
         let msg = format!(
-            "🔗 Sinkron 2-arah real-time selesai (Omni ↔ G-Helper): Mode {}, Fan {}, Baterai {}, Layar {} Hz.",
-            if self.settings.control_mode == "manual" { "Manual" } else { "Otomatis" },
+            "🔗 Sinkron 2-arah real-time selesai (Omni ↔ G-Helper): Kipas {} ({}), Baterai {} ({}), Layar {} Hz.",
             self.fan_mode.label_id(),
+            if self.settings.fan_is_manual() { "Manual" } else { "Auto" },
             bat_pct,
+            if self.settings.battery_is_manual() { "Manual" } else { "Auto" },
             disp.current_hz
         );
         self.last_action = msg.clone();
@@ -736,7 +823,7 @@ impl OmniEngine {
                 if let Some(fm) = ext.fan_mode {
                     if fm != self.fan_mode {
                         self.fan_mode = fm;
-                        if self.settings.control_mode == "auto" {
+                        if !self.settings.fan_is_manual() {
                             self.fan_override_until = Some(now + Duration::from_secs(60 * 60));
                             self.fan_override_source = "ghelper".to_string();
                         }
@@ -747,8 +834,10 @@ impl OmniEngine {
                 if let Some(bm) = ext.battery_mode {
                     if bm != self.battery_mode {
                         self.battery_mode = bm;
-                        self.battery_override_until = Some(now + Duration::from_secs(90 * 60));
-                        self.battery_override_source = "ghelper".to_string();
+                        if !self.settings.battery_is_manual() {
+                            self.battery_override_until = Some(now + Duration::from_secs(90 * 60));
+                            self.battery_override_source = "ghelper".to_string();
+                        }
                         asus_acpi::sync_myasus_ini(None, Some(bm));
                         parts.push(format!("Baterai → {:?}", bm));
                     }
@@ -763,28 +852,25 @@ impl OmniEngine {
             }
         }
 
-        // If global control mode is MANUAL, skip automatic hardware changes (user controls from Omni/G-Helper)
-        if self.settings.control_mode == "manual" {
-            return;
-        }
-
         // 2. Auto Refresh Rate 60 <-> 120 Hz on AC / Battery transitions
         self.evaluate_auto_refresh(false);
 
-        // 3. Auto Battery Protection at 100%
-        let power = hardware::read_power_status();
-        if self.settings.auto_battery_protection_enabled
-            && !power.on_battery
-            && self.battery_mode == BatteryMode::Full
-            && power.is_fully_charged
-            && self.battery_override_until.is_none()
-        {
-            if let Err(e) = self.set_battery_mode(BatteryMode::Balanced, false, 0, "auto") {
-                self.last_error = e;
+        // 3. Auto Battery Protection at 100% (runs independently whenever Battery Control Mode == AUTO)
+        if !self.settings.battery_is_manual() {
+            let power = hardware::read_power_status();
+            if self.settings.auto_battery_protection_enabled
+                && !power.on_battery
+                && self.battery_mode == BatteryMode::Full
+                && power.is_fully_charged
+                && self.battery_override_until.is_none()
+            {
+                if let Err(e) = self.set_battery_mode(BatteryMode::Balanced, false, 0, "auto") {
+                    self.last_error = e;
+                }
             }
         }
 
-        // 4. Adaptive Fan + Safe RAM cleanup
+        // 4. Adaptive Fan (runs independently whenever Fan Control Mode == AUTO) + Safe RAM cleanup
         let (cpu_load, mem_pct, _, top_procs, _, _) = self.sampler.sample_metrics();
         let temp_c = asus_acpi::read_acpi_cpu_temp_c();
         let clock_mhz = self.sampler.avg_cpu_clock_mhz();
@@ -813,7 +899,7 @@ impl OmniEngine {
         let temp_hot = temp_c.is_some_and(|t| t >= self.settings.hot_temperature as f32);
         let critical_temp = temp_c.is_some_and(|t| t >= 93.0);
 
-        if self.settings.enabled && fan_cooldown_ok {
+        if self.settings.enabled && !self.settings.fan_is_manual() && fan_cooldown_ok {
             if (self.fan_override_until.is_none() || critical_temp)
                 && (temp_hot || (self.settings.adaptive_fan_by_workload && self.heavy_streak >= 2))
                 && self.fan_mode != FanMode::Performance
@@ -996,6 +1082,8 @@ impl OmniEngine {
             pending_battery_rule: None,
             is_admin: hardware::is_process_elevated(),
             control_mode: self.settings.control_mode.clone(),
+            fan_control_mode: self.settings.fan_control_mode.clone(),
+            battery_control_mode: self.settings.battery_control_mode.clone(),
             ghelper_live_connected: self.ghelper_live_connected,
             myasus: self.myasus.clone(),
             active_overrides,
@@ -1060,10 +1148,63 @@ impl OmniEngine {
 
 fn load_automation_settings() -> AutomationSettings {
     let path = user_data_dir().join("system-automation.json");
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+    let Ok(raw) = fs::read_to_string(path) else {
+        return AutomationSettings::default();
+    };
+    let val = serde_json::from_str::<serde_json::Value>(&raw).ok();
+    let has_fan = val
+        .as_ref()
+        .and_then(|v| v.get("fanControlMode"))
+        .is_some();
+    let has_bat = val
+        .as_ref()
+        .and_then(|v| v.get("batteryControlMode"))
+        .is_some();
+    let mut cfg: AutomationSettings = serde_json::from_str(&raw).unwrap_or_default();
+    // Migrate legacy single `controlMode` cleanly when split fields were not persisted yet
+    if !has_fan {
+        cfg.fan_control_mode = normalize_control_mode(&cfg.control_mode).to_string();
+    }
+    if !has_bat {
+        cfg.battery_control_mode = normalize_control_mode(&cfg.control_mode).to_string();
+    }
+    cfg.normalize_modes();
+    cfg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_split_fan_and_battery_control_modes() {
+        let mut cfg = AutomationSettings::default();
+        assert_eq!(cfg.fan_control_mode, "auto");
+        assert_eq!(cfg.battery_control_mode, "auto");
+        assert_eq!(cfg.control_mode, "auto");
+
+        // Independent Fan=Manual, Battery=Auto
+        cfg.fan_control_mode = "manual".to_string();
+        cfg.normalize_modes();
+        assert!(cfg.fan_is_manual());
+        assert!(!cfg.battery_is_manual());
+        assert_eq!(cfg.control_mode, "auto");
+
+        // Independent Fan=Auto, Battery=Manual
+        cfg.fan_control_mode = "auto".to_string();
+        cfg.battery_control_mode = "manual".to_string();
+        cfg.normalize_modes();
+        assert!(!cfg.fan_is_manual());
+        assert!(cfg.battery_is_manual());
+        assert_eq!(cfg.control_mode, "auto");
+
+        // Both Manual -> legacy summary becomes manual
+        cfg.fan_control_mode = "manual".to_string();
+        cfg.normalize_modes();
+        assert!(cfg.fan_is_manual());
+        assert!(cfg.battery_is_manual());
+        assert_eq!(cfg.control_mode, "manual");
+    }
 }
 
 fn load_hardware_state() -> PersistedHardwareState {

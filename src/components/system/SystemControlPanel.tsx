@@ -137,12 +137,15 @@ export function SystemControlPanel({
     }
   };
 
-  const handleSetControlMode = async (mode: "auto" | "manual") => {
+  const handleSetControlMode = async (
+    mode: "auto" | "manual",
+    target: "all" | "fan" | "battery" = "all",
+  ) => {
     if (!window.assistant?.setControlMode) return;
     setBridgeBusy(true);
     setBridgeFeedback("");
     try {
-      const msg = await window.assistant.setControlMode(mode);
+      const msg = await window.assistant.setControlMode(mode, target);
       setBridgeFeedback(msg);
       onSystemChanged?.();
     } catch (err) {
@@ -1550,17 +1553,15 @@ export function SystemControlPanel({
         Ringankan RAM sekarang
       </button>
 
-      {/* Global Control Mode Switch: Otomatis (Omni) <-> Manual (Synced Live 2-Way with G-Helper) */}
+      {/* Split Independent Control Modes: Mode Kipas (Auto/Manual) & Mode Baterai (Auto/Manual) */}
       <div className="mt-3 rounded-xl border border-indigo-200 bg-white p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-xs font-semibold text-slate-800">
-              Mode Kontrol Global (Omni ↔ G-Helper)
+              Mode Kontrol Terpisah (Omni ↔ G-Helper)
             </p>
             <p className="text-[10px] text-slate-500">
-              {status?.controlMode === "manual"
-                ? "Mode Manual: Anda bebas atur dari Omni chat maupun G-Helper tanpa tertimpa Auto."
-                : "Mode Otomatis: Omni adaptif mengatur kipas, baterai & refresh rate secara sinkron."}
+              Atur mode Otomatis atau Manual secara independen untuk Kipas dan Baterai.
             </p>
           </div>
           <span
@@ -1573,31 +1574,85 @@ export function SystemControlPanel({
             {status?.ghelperLiveConnected ? "Live IPC ●" : "Standby"}
           </span>
         </div>
-        <div className="mt-2 grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={isBusy || bridgeBusy}
-            onClick={() => void handleSetControlMode("auto")}
-            className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
-              status?.controlMode !== "manual"
-                ? "bg-emerald-600 text-white"
-                : "border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            🤖 Otomatis
-          </button>
-          <button
-            type="button"
-            disabled={isBusy || bridgeBusy}
-            onClick={() => void handleSetControlMode("manual")}
-            className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
-              status?.controlMode === "manual"
-                ? "bg-amber-600 text-white"
-                : "border border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            🎛️ Manual
-          </button>
+
+        {/* Row 1: Mode Kipas */}
+        <div className="mt-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-800">
+              🌀 Mode Kipas
+            </span>
+            <span className="text-[10px] text-slate-500">
+              {(status?.fanControlMode ?? status?.controlMode) === "manual"
+                ? "Kipas dikunci sesuai pilihanmu"
+                : "Adaptif sesuai suhu & beban"}
+            </span>
+          </div>
+          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy || bridgeBusy}
+              onClick={() => void handleSetControlMode("auto", "fan")}
+              className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                (status?.fanControlMode ?? status?.controlMode) !== "manual"
+                  ? "bg-emerald-600 text-white"
+                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              🤖 Otomatis
+            </button>
+            <button
+              type="button"
+              disabled={isBusy || bridgeBusy}
+              onClick={() => void handleSetControlMode("manual", "fan")}
+              className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                (status?.fanControlMode ?? status?.controlMode) === "manual"
+                  ? "bg-amber-600 text-white"
+                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              🎛️ Manual
+            </button>
+          </div>
+        </div>
+
+        {/* Row 2: Mode Baterai */}
+        <div className="mt-2 rounded-lg border border-slate-200/80 bg-slate-50/70 p-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-slate-800">
+              🔋 Mode Baterai
+            </span>
+            <span className="text-[10px] text-slate-500">
+              {(status?.batteryControlMode ?? status?.controlMode) === "manual"
+                ? "Batas cas dikunci sesuai pilihanmu"
+                : "Proteksi 80% / Full adaptif"}
+            </span>
+          </div>
+          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              disabled={isBusy || bridgeBusy}
+              onClick={() => void handleSetControlMode("auto", "battery")}
+              className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                (status?.batteryControlMode ?? status?.controlMode) !== "manual"
+                  ? "bg-emerald-600 text-white"
+                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              🤖 Otomatis
+            </button>
+            <button
+              type="button"
+              disabled={isBusy || bridgeBusy}
+              onClick={() => void handleSetControlMode("manual", "battery")}
+              className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                (status?.batteryControlMode ?? status?.controlMode) === "manual"
+                  ? "bg-amber-600 text-white"
+                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              🎛️ Manual
+            </button>
+          </div>
         </div>
       </div>
 

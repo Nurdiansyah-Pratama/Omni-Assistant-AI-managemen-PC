@@ -189,7 +189,9 @@ pub fn validate_http_request_security(
 pub struct UnifiedSyncState {
     pub revision: u64,
     pub source: String,
-    pub control_mode: String, // "auto" | "manual"
+    pub control_mode: String,         // derived legacy summary: "auto" | "manual"
+    pub fan_control_mode: String,     // "auto" | "manual"
+    pub battery_control_mode: String, // "auto" | "manual"
     pub fan_mode: FanMode,
     pub battery_mode: BatteryMode,
     pub battery_limit: u32,
@@ -209,6 +211,8 @@ pub struct UnifiedSyncPatch {
     pub source: Option<String>,
     pub revision: Option<u64>,
     pub control_mode: Option<String>,
+    pub fan_control_mode: Option<String>,
+    pub battery_control_mode: Option<String>,
     pub fan_mode: Option<String>,
     pub battery_mode: Option<String>,
     pub battery_limit: Option<u32>,
@@ -251,6 +255,8 @@ pub fn build_unified_state(engine: &mut OmniEngine, source: &str) -> UnifiedSync
         revision: next_revision(),
         source: source.to_string(),
         control_mode: engine.settings.control_mode.clone(),
+        fan_control_mode: engine.settings.fan_control_mode.clone(),
+        battery_control_mode: engine.settings.battery_control_mode.clone(),
         fan_mode: engine.fan_mode,
         battery_mode: engine.battery_mode,
         battery_limit,

@@ -93,8 +93,8 @@ export function installTauriBridgeIfNeeded() {
       invoke<AutomationSettings>("save_automation_settings", { input }),
     freeUpMemory: () => invoke<MemoryCleanupResult>("free_up_memory"),
     setFanMode: (mode: FanMode) => invoke<void>("set_fan_mode", { mode }),
-    setControlMode: (mode: ControlMode) =>
-      invoke<string>("set_control_mode", { mode }),
+    setControlMode: (mode: ControlMode, target?: "all" | "fan" | "battery") =>
+      invoke<string>("set_control_mode", { mode, target: target ?? "all" }),
     updateMyAsusControls: (patch: MyAsusPatch) =>
       invoke<string>("update_myasus_controls", { patch }),
     onSystemStateChanged: (callback: () => void) =>

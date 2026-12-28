@@ -198,13 +198,19 @@ fn set_fan_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> 
 }
 
 #[tauri::command]
-fn set_control_mode(state: State<'_, AppState>, mode: String) -> Result<String, String> {
+fn set_control_mode(
+    state: State<'_, AppState>,
+    mode: String,
+    target: Option<String>,
+) -> Result<String, String> {
     let valid = security_core::validate_control_mode(&mode)?;
+    let scope = target.as_deref().unwrap_or("all");
     let mut eng = state.engine.lock().map_err(|_| "State lock error")?;
-    let msg = eng.set_control_mode(valid, "panel");
+    let msg = eng.set_control_mode_target(scope, valid, "panel");
+    let both_manual = eng.settings.fan_is_manual() && eng.settings.battery_is_manual();
     if let Ok(mut sec) = state.security.lock() {
         sec.update_settings(SafetySettingsPatch {
-            manual_override: Some(valid == "manual"),
+            manual_override: Some(both_manual),
             ..SafetySettingsPatch::default()
         });
         sec.record_outcome("set_control_mode", ActionSource::UserPanel, true, &msg);
