@@ -1,6 +1,7 @@
 import { memo, useId, type CSSProperties } from "react";
 import type { AssistantTheme } from "../../types/assistantTheme";
 import type { AssistantCharacterId } from "../../config/assistantCharacters";
+import type { GrooveStyle } from "../../types/mediaDance";
 
 const robotThemeClassById: Record<string, string> = {
   blue: "omni-robot-theme-blue",
@@ -27,6 +28,8 @@ interface OmniRobotProps {
   animated?: boolean;
   activity?: "idle" | "thinking" | "dancing";
   danceTempo?: number;
+  danceBpm?: number;
+  grooveStyle?: GrooveStyle;
 }
 
 function OmniClassicCharacter({ ids }: { ids: SvgIds }) {
@@ -1133,6 +1136,8 @@ function OmniRobotComponent({
   animated = false,
   activity = "idle",
   danceTempo = 1,
+  danceBpm = 104,
+  grooveStyle = "pop",
 }: OmniRobotProps) {
   const rawId = useId();
   const safeId = rawId.replace(/:/g, "");
@@ -1148,13 +1153,22 @@ function OmniRobotComponent({
 
   const themeClass =
     robotThemeClassById[theme.id] ?? "omni-robot-theme-blue";
+  const danceStyleClass =
+    animated && activity === "dancing" ? `omni-dance-${grooveStyle}` : "";
   const animationClass = animated
-    ? `omni-robot-animated omni-robot-${activity}`
+    ? `omni-robot-animated omni-robot-${activity} ${danceStyleClass}`.trim()
     : "";
-  const clampedTempo = Math.min(1.4, Math.max(0.8, danceTempo));
+  const clampedBpm = Math.min(160, Math.max(56, danceBpm || 104));
+  const beatSeconds = (60 / clampedBpm).toFixed(3);
+  const barSeconds = (120 / clampedBpm).toFixed(3);
+  const clampedTempo = Math.min(1.5, Math.max(0.55, danceTempo));
   const svgStyle =
     animated && activity === "dancing"
-      ? ({ "--dance-speed": String(clampedTempo) } as CSSProperties)
+      ? ({
+          "--dance-speed": String(clampedTempo),
+          "--dance-beat-s": `${beatSeconds}s`,
+          "--dance-bar-s": `${barSeconds}s`,
+        } as CSSProperties)
       : undefined;
 
   return (

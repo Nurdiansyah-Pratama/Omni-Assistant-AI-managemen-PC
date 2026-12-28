@@ -1271,7 +1271,9 @@ fn try_direct_local_command(
                 .to_string()
         } else if st.dancing && !st.title.is_empty() {
             format!(
-                "Mode joget musik **ON** dan sedang joget mengikuti **{}**{} ({}) 🎵",
+                "Mode joget musik **ON** — sedang **{} (~{} BPM)** mengikuti **{}**{} ({}) 🎵",
+                st.groove_label,
+                st.bpm,
                 st.title,
                 if st.artist.is_empty() {
                     String::new()

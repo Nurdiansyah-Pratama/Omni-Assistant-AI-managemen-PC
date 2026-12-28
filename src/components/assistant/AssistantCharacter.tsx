@@ -36,9 +36,11 @@ function AssistantCharacterComponent({
 }: AssistantCharacterProps) {
   const isDancing = !isAnalyzing && mediaDance.enabled && mediaDance.dancing;
   const activity = isAnalyzing ? "thinking" : isDancing ? "dancing" : "idle";
-  const nowPlayingLabel = mediaDance.title.trim() || "Joget Musik";
+  const grooveStyle = mediaDance.grooveStyle ?? "pop";
+  const grooveLabel = mediaDance.grooveLabel || "Groove Pop";
+  const nowPlayingLabel = mediaDance.title.trim() || grooveLabel;
   const nowPlayingTooltip = isDancing
-    ? `🎵 ${nowPlayingLabel}${mediaDance.artist ? ` — ${mediaDance.artist}` : ""}${mediaDance.sourceApp ? ` (${mediaDance.sourceApp})` : ""} · Klik untuk buka ${characterName}`
+    ? `🎵 ${nowPlayingLabel}${mediaDance.artist ? ` — ${mediaDance.artist}` : ""} · ${grooveLabel} (~${mediaDance.bpm || 100} BPM)${mediaDance.sourceApp ? ` (${mediaDance.sourceApp})` : ""} · Klik untuk buka ${characterName}`
     : `Buka ${characterName} Assistant`;
 
   return (
@@ -65,7 +67,9 @@ function AssistantCharacterComponent({
           <span className="relative flex min-h-0 flex-1 items-end justify-center">
             <span
               className={`pointer-events-none absolute bottom-1 h-28 w-28 rounded-full transition-colors duration-500 ${
-                isDancing ? "omni-dance-aura opacity-80" : "opacity-55"
+                isDancing
+                  ? `omni-dance-aura omni-dance-aura-${grooveStyle} opacity-80`
+                  : "opacity-55"
               } ${glowClassByThemeId[theme.id] ?? "omni-character-glow-blue"}`}
             />
             <OmniRobot
@@ -74,13 +78,18 @@ function AssistantCharacterComponent({
               animated
               activity={activity}
               danceTempo={mediaDance.tempoScale}
+              danceBpm={mediaDance.bpm}
+              grooveStyle={grooveStyle}
               className="omni-float relative h-[135px] w-auto origin-bottom transition-transform duration-200"
             />
           </span>
           <span className="mb-1 flex max-w-[152px] items-center gap-1.5 rounded-full bg-slate-950/90 px-3 py-1 text-[11px] font-medium text-white shadow-lg transition-all duration-200 group-hover:bg-slate-900 group-hover:shadow-cyan-500/20 group-hover:shadow-md">
             {isDancing ? (
               <>
-                <span className="omni-eq-mini" aria-hidden="true">
+                <span
+                  className={`omni-eq-mini omni-eq-${grooveStyle}`}
+                  aria-hidden="true"
+                >
                   <span className="omni-eq-bar omni-eq-bar-1" />
                   <span className="omni-eq-bar omni-eq-bar-2" />
                   <span className="omni-eq-bar omni-eq-bar-3" />

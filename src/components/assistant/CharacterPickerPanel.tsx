@@ -75,6 +75,8 @@ export function CharacterPickerPanel({
                       : "idle"
                   }
                   danceTempo={mediaDance.tempoScale}
+                  danceBpm={mediaDance.bpm}
+                  grooveStyle={mediaDance.grooveStyle}
                   className="h-[72px] w-auto transition-transform duration-200 group-hover:scale-105"
                 />
               </div>
@@ -128,8 +130,8 @@ export function CharacterPickerPanel({
           </p>
           <p className="truncate text-[10px] text-slate-500">
             {mediaDance.enabled && mediaDance.dancing && mediaDance.title
-              ? `Joget: ${mediaDance.title}${mediaDance.sourceApp ? ` (${mediaDance.sourceApp})` : ""}`
-              : "Otomatis joget saat putar lagu di Spotify, YouTube, atau web player."}
+              ? `${mediaDance.grooveLabel} (~${mediaDance.bpm} BPM) · ${mediaDance.title}`
+              : "Gerakan otomatis menyesuaikan beat (Mellow, Reggae, Pop, Dangdut, DJ)."}
           </p>
         </div>
         <button
